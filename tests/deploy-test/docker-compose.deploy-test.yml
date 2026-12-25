@@ -309,6 +309,7 @@ services:
         source: ./pigallery2/tmp
         target: /app/data/tmp
     ports:
-      - "3001:3000"
+      # Test-only: pigallery2 listens on :80 inside its image.
+      - "3001:80"
     networks:
       - backend
