@@ -22,9 +22,14 @@ jobs:
         run: |
           set -euo pipefail
           for df in docker/*/Dockerfile; do
+            # The hadolint image uses CMD (not ENTRYPOINT), so flags must be
+            # passed via --entrypoint. Warnings (e.g. DL3002 for the
+            # root-required FUSE containers) do not fail the build;
+            # .hadolint.yaml documents this policy.
             docker run --rm -i \
               -v "${PWD}/.hadolint.yaml:/root/.config/hadolint.yaml:ro" \
-              hadolint/hadolint:2.12.0 < "${df}"
+              --entrypoint hadolint hadolint/hadolint:2.12.0 \
+              --failure-threshold error < "${df}"
           done
 
   shellcheck:
