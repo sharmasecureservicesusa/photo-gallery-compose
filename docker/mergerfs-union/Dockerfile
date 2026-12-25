@@ -22,11 +22,13 @@ LABEL org.opencontainers.image.title="photo-gallery-compose mergerfs-union" \
       org.opencontainers.image.version="${MERGERFS_VERSION}"
 
 # hadolint ignore=DL3008
+# NOTE: package pins are the current Debian 12 (bookworm) versions — refresh
+# them whenever the base image tag is bumped.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-        ca-certificates=20230311 \
-        curl=7.88.1-10+deb12u* \
-        util-linux=2.38.1-5+deb12u* && \
+        ca-certificates=20230311+deb12u1 \
+        curl=7.88.1-10+deb12u15 \
+        util-linux=2.38.1-5+deb12u3 && \
     curl -fsSL --retry 5 --retry-delay 2 \
         "https://github.com/trapexit/mergerfs/releases/download/${MERGERFS_VERSION}/mergerfs_${MERGERFS_VERSION}.debian-bookworm_${TARGETARCH}.deb" \
         -o /tmp/mergerfs.deb && \

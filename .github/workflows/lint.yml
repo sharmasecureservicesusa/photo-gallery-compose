@@ -24,7 +24,7 @@ jobs:
           for df in docker/*/Dockerfile; do
             docker run --rm -i \
               -v "${PWD}/.hadolint.yaml:/root/.config/hadolint.yaml:ro" \
-              hadolint/hadolint:2.12.0 - < "${df}"
+              hadolint/hadolint:2.12.0 < "${df}"
           done
 
   shellcheck:

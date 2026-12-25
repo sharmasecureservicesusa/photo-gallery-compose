@@ -22,13 +22,15 @@ LABEL org.opencontainers.image.title="photo-gallery-compose rclone-mounter" \
       org.opencontainers.image.version="${RCLONE_VERSION}"
 
 # hadolint ignore=DL3018
+# NOTE: package pins are the current Alpine 3.20 index versions — refresh
+# them whenever the base image tag is bumped.
 RUN apk add --no-cache \
-        ca-certificates=20240926-r0 \
+        ca-certificates=20261020-r0 \
         fuse3=3.16.2-r0 \
-        tini=0.19.0-r1 \
-        tzdata=2024a-r1 \
+        tini=0.19.0-r3 \
+        tzdata=2026b-r0 \
         unzip=6.0-r14 \
-        curl=8.10.1-r0 && \
+        curl=8.14.1-r2 && \
     curl -fsSL --retry 5 --retry-delay 2 \
         "https://github.com/rclone/rclone/releases/download/v${RCLONE_VERSION}/rclone-v${RCLONE_VERSION}-linux-${TARGETARCH}.zip" \
         -o /tmp/rclone.zip && \
