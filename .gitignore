@@ -79,6 +79,13 @@ node_modules/
 __pycache__/
 .venv/
 
+# --- CI deploy-test runtime state (never commit) --------------------------------
+tests/deploy-test/seed/images/
+tests/deploy-test/rclone-vfs/
+tests/deploy-test/lychee/
+tests/deploy-test/pigallery2/
+tests/deploy-test/db/
+
 # --- Docker local state ----------------------------------------------------------
 docker-compose.override.yml
 compose.override.yml

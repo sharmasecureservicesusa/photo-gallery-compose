@@ -1,0 +1,12 @@
+# rclone config for the CI deploy test (no real credentials anywhere).
+# The "s3" remote points at the local MinIO instance on the storage network.
+
+[s3]
+type = s3
+provider = Minio
+access_key_id = testuser
+secret_access_key = testpassword
+endpoint = http://minio:9000
+region = us-east-1
+acl = private
+no_check_bucket = true

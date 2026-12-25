@@ -1,0 +1,304 @@
+# =============================================================================
+# docker-compose.deploy-test.yml — CI deploy test stack (GitHub-hosted runner)
+#
+# PURPOSE: deploy-and-verify the core storage pipeline inside GitHub Actions
+# ONLY (never on operator hosts): a local MinIO stands in for the real S3/S4
+# remote, so the full chain
+#
+#   minio -> rclone-mounter (FUSE, ro, vfs-cache) -> mergerfs-union (erofs)
+#        -> gallery apps (read-only union) + DB + Redis cache + sync sidecar
+#
+# runs end-to-end without any real cloud credentials.
+#
+# SCOPE NOTES:
+#   * Traefik/Authentik/Teldrive are intentionally excluded (they require real
+#     domains / Telegram credentials); their wiring is validated by
+#     compose-validate. Ports are published here ONLY because there is no edge
+#     proxy in this test (the production compose keeps 80/443 edge-only).
+#   * Engine-portable: no apparmor security_opt (a Docker-on-Ubuntu host
+#     concern, documented in the main compose), long-syntax bind mounts with
+#     explicit propagation so Docker AND Podman behave identically.
+#   * Runs with the published GHCR images so CI tests exactly what operators
+#     will pull.
+# =============================================================================
+
+name: photo-gallery-deploy-test
+
+networks:
+  storage:
+    name: deploytest_storage
+  backend:
+    name: deploytest_backend
+
+services:
+  # --- Test object storage (stands in for the real S3/S4 remote) -------------
+  minio:
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    container_name: dt-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: testuser
+      MINIO_ROOT_PASSWORD: testpassword
+    networks:
+      - storage
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # One-shot: create the bucket and seed tiny JPEGs the galleries will index.
+  minio-seed:
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    container_name: dt-minio-seed
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until mc alias set local http://minio:9000 testuser testpassword >/dev/null 2>&1; do
+          echo "waiting for minio..."; sleep 2
+        done
+        mc mb --ignore-existing local/test-library
+        mc cp --recursive /seed/. local/test-library/
+        echo "seed complete: $$(mc ls local/test-library | wc -l) objects"
+    volumes:
+      - type: bind
+        source: ./seed/images
+        target: /seed
+        read_only: true
+    networks:
+      - storage
+    restart: "no"
+
+  # --- The real mounter image against the local S3 ---------------------------
+  rclone-s3:
+    image: ghcr.io/sharmasecureservicesusa/photo-gallery-compose/rclone-mounter:latest
+    container_name: dt-rclone-s3
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse
+    environment:
+      REMOTE_NAME: s3
+      MOUNT_TARGET: /mnt/remote
+      RCLONE_CONFIG_PATH: /config/rclone.conf
+      RCLONE_VFS_CACHE_DIR: /cache
+      RCLONE_VFS_CACHE_MAX_SIZE: 2G
+      RCLONE_DIR_CACHE_TIME: 5m
+    volumes:
+      - type: bind
+        source: ./rclone.conf.test
+        target: /config/rclone.conf
+        read_only: true
+      - type: bind
+        source: ./rclone-vfs
+        target: /cache
+      - type: bind
+        source: ../../mounts/remotes/s3
+        target: /mnt/remote
+        bind:
+          propagation: rshared
+    networks:
+      - storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # --- The real union image, gated on the mounter's health -------------------
+  mergerfs:
+    image: ghcr.io/sharmasecureservicesusa/photo-gallery-compose/mergerfs-union:latest
+    container_name: dt-mergerfs
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse
+    depends_on:
+      rclone-s3:
+        condition: service_healthy
+    environment:
+      MERGERFS_BRANCHES: /remotes/s3=RO
+      MERGERFS_OPTIONS: ro,allow_other,use_ino,cache.files=partial,dropcacheonclose=true,category.create=erofs
+      MERGE_TARGET: /mnt/merged
+      SENTINEL_FILE: .mount-healthy
+    volumes:
+      - type: bind
+        source: ../../mounts/remotes/s3
+        target: /remotes/s3
+        bind:
+          propagation: rshared
+      - type: bind
+        source: ../../mounts/merged
+        target: /mnt/merged
+        bind:
+          propagation: rshared
+    networks:
+      - storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # --- Database + Redis cache pair (Lychee) -----------------------------------
+  lychee-db:
+    image: mariadb:11
+    container_name: dt-lychee-db
+    environment:
+      MYSQL_DATABASE: lychee
+      MYSQL_USER: lychee
+      MYSQL_PASSWORD: deploytest_lychee_db
+      MYSQL_ROOT_PASSWORD: deploytest_lychee_root
+    volumes:
+      - type: bind
+        source: ./db/lychee
+        target: /var/lib/mysql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  lychee-redis:
+    image: redis:7-alpine
+    container_name: dt-lychee-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  lychee:
+    image: lycheeorg/lychee:v8.0.0
+    container_name: dt-lychee
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+      lychee-db:
+        condition: service_healthy
+      lychee-redis:
+        condition: service_healthy
+    environment:
+      PUID: "0"
+      PGID: "0"
+      DB_CONNECTION: mysql
+      DB_HOST: lychee-db
+      DB_PORT: "3306"
+      DB_DATABASE: lychee
+      DB_USERNAME: lychee
+      DB_PASSWORD: deploytest_lychee_db
+      REDIS_URL: redis://lychee-redis:6379
+      APP_NAME: "DeployTest Lychee"
+      APP_ENV: production
+      APP_URL: http://localhost:8080
+      APP_FORCE_HTTPS: "false"
+      TRUSTED_PROXIES: "172.16.0.0/12"
+    volumes:
+      # Union is strictly read-only with slave propagation (same contract as
+      # the production compose).
+      - type: bind
+        source: ../../mounts/merged
+        target: /import/originals
+        read_only: true
+        bind:
+          propagation: rslave
+      - type: bind
+        source: ./lychee/uploads
+        target: /app/public/uploads
+      - type: bind
+        source: ./lychee/sym
+        target: /app/public/sym
+      - type: bind
+        source: ./lychee/conf
+        target: /conf
+      - type: bind
+        source: ./lychee/logs
+        target: /app/storage/logs
+    ports:
+      # Test-only: direct app port for smoke checks (no edge in CI).
+      - "8080:80"
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1/\") === false ? 1 : 0);'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  # Sidecar: waits for the union sentinel, then non-destructive symlink sync.
+  lychee-sync:
+    image: ghcr.io/sharmasecureservicesusa/photo-gallery-compose/lychee-sync:latest
+    container_name: dt-lychee-sync
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+      lychee-db:
+        condition: service_healthy
+    environment:
+      DB_CONNECTION: mysql
+      DB_HOST: lychee-db
+      DB_PORT: "3306"
+      DB_DATABASE: lychee
+      DB_USERNAME: lychee
+      DB_PASSWORD: deploytest_lychee_db
+      REDIS_URL: redis://lychee-redis:6379
+      IMPORT_SOURCE: /import/originals
+      SENTINEL_FILE: /import/originals/.mount-healthy
+      LYCHEE_SYNC_INTERVAL_MINUTES: 1
+      SKIP_DUPLICATES: "1"
+      IMPORT_VIA_SYMLINK: "1"
+    volumes:
+      - type: bind
+        source: ../../mounts/merged
+        target: /import/originals
+        read_only: true
+        bind:
+          propagation: rslave
+      - type: bind
+        source: ./lychee/sym
+        target: /app/public/sym
+    networks:
+      - backend
+
+  # --- Second gallery app (DB-less, SQLite on scratch) ------------------------
+  pigallery2:
+    image: bpatrik/pigallery2:latest
+    container_name: dt-pigallery2
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+    volumes:
+      - type: bind
+        source: ../../mounts/merged
+        target: /app/data/images
+        read_only: true
+        bind:
+          propagation: rslave
+      - type: bind
+        source: ./pigallery2/config
+        target: /app/data/config
+      - type: bind
+        source: ./pigallery2/db
+        target: /app/data/db
+      - type: bind
+        source: ./pigallery2/tmp
+        target: /app/data/tmp
+    ports:
+      - "3001:3000"
+    networks:
+      - backend

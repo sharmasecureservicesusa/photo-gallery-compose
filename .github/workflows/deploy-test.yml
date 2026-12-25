@@ -1,0 +1,112 @@
+# =============================================================================
+# deploy-test.yml — deploy-and-verify the stack's core storage pipeline on a
+# GitHub-hosted runner. This is the ONLY place the stack is ever deployed.
+#
+# WHAT IS TESTED (per engine: docker AND podman):
+#   local MinIO (stand-in S3, no real cloud credentials)
+#     -> rclone-mounter image (read-only FUSE mount, VFS cache)
+#     -> mergerfs-union image (ro union, category.create=erofs, sentinel)
+#     -> Lychee (MariaDB + Redis cache + non-destructive lychee-sync sidecar)
+#     -> PiGallery2 (DB-less consumer of the read-only union)
+#
+# WHAT IS INTENTIONALLY NOT TESTED HERE:
+#   * Traefik/Authentik (need real domains + TLS)  — covered by compose-validate
+#   * Teldrive (needs real Telegram credentials)   — covered by compose-validate
+#   * PhotoPrism/PhotoStructure/Immich (identical mount contract, very large
+#     images; the read-only union pattern is exercised twice above)
+#
+# TRIGGERS:
+#   * automatically after every successful build-publish run on main
+#     (so the deploy test always runs against freshly published GHCR images)
+#   * manually via workflow_dispatch
+#
+# PODMAN SUPPORT: rootful podman is exposed over a Docker-compatible socket
+# (podman.socket) and the standard `docker compose` client drives it via
+# DOCKER_HOST — one compose client, two engines, no divergent code paths.
+# =============================================================================
+name: deploy-test
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [build-publish]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-test:
+    name: deploy-test (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install rootful Podman and expose Docker-compatible socket
+        if: matrix.engine == 'podman'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          podman --version
+          sudo systemctl start podman.socket
+          echo "DOCKER_HOST=unix:///run/podman/podman.sock" >> "$GITHUB_ENV"
+
+      - name: Engine sanity
+        run: |
+          echo "engine: ${{ matrix.engine }}"
+          docker --version
+          docker compose version
+          if [ ! -e /dev/fuse ]; then sudo modprobe fuse; fi
+          ls -l /dev/fuse
+
+      - name: Generate seed images
+        run: |
+          python3 -m pip install --quiet --user pillow
+          python3 tests/deploy-test/seed/generate-images.py tests/deploy-test/seed/images 12
+
+      - name: Prepare host mounts tree (rshared propagation)
+        run: |
+          sudo bash -c 'grep -q "^user_allow_other" /etc/fuse.conf || echo user_allow_other >> /etc/fuse.conf'
+          mkdir -p mounts/remotes/s3 mounts/merged \
+                   tests/deploy-test/seed/images \
+                   tests/deploy-test/rclone-vfs \
+                   tests/deploy-test/lychee/uploads \
+                   tests/deploy-test/lychee/sym \
+                   tests/deploy-test/lychee/conf \
+                   tests/deploy-test/lychee/logs \
+                   tests/deploy-test/pigallery2/config \
+                   tests/deploy-test/pigallery2/db \
+                   tests/deploy-test/pigallery2/tmp \
+                   tests/deploy-test/db/lychee
+          sudo mount --bind mounts mounts
+          sudo mount --make-rshared mounts
+          findmnt -o TARGET,PROPAGATION mounts
+
+      - name: Deploy test stack (${{ matrix.engine }})
+        run: docker compose -f tests/deploy-test/docker-compose.deploy-test.yml up -d
+
+      - name: Run smoke tests (${{ matrix.engine }})
+        run: bash tests/deploy-test/scripts/smoke.sh
+
+      - name: Dump diagnostics on failure
+        if: failure()
+        run: |
+          docker compose -f tests/deploy-test/docker-compose.deploy-test.yml ps -a || true
+          docker compose -f tests/deploy-test/docker-compose.deploy-test.yml logs --tail 80 || true
+          mount | grep -Ei 'fuse|merged|remotes' || true
+
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose -f tests/deploy-test/docker-compose.deploy-test.yml down -v --remove-orphans || true
+          sudo umount mounts/merged 2>/dev/null || true
+          sudo umount mounts/remotes/s3 2>/dev/null || true
+          sudo umount mounts 2>/dev/null || true

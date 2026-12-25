@@ -122,7 +122,43 @@ ro,allow_other,use_ino,cache.files=partial,dropcacheonclose=true,category.create
 remote drops, the sentinel never (re)appears, the sync is skipped, and your
 indexed albums are preserved — the sidecar never deletes anything.
 
-## 6. FUSE host requirements (one-time)
+## 6b. NVMe / PCIe SSD placement
+
+Once the union is mounted, the **hot path is local disk, not the cloud**:
+VFS cache churn, thumbnail generation, video transcodes and database random
+I/O all hit `SCRATCH_PATH` and `db/`. Point both at the PCIe/NVMe SSD:
+
+- `SCRATCH_PATH` — VFS caches (`rclone-vfs/<remote>/`), gallery scratch
+  (thumbnails, sidecars, transcodes, ML model cache). Size for **60+ GB**.
+- `db/` — MariaDB/PostgreSQL data dirs. Random-I/O heavy; an SSD here is the
+  single biggest latency win for gallery scans.
+- `MOUNTS_ROOT` (the FUSE mountpoints) can live anywhere — it holds no data,
+  only mountpoints. Keep it on a filesystem that supports `rshared` bind
+  propagation (any normal ext4/xfs root works).
+
+Do **not** put scratch/db on the network or cloud-backed paths — that would
+serialize every thumbnail write through FUSE.
+
+## 7. Cache layer (Redis)
+
+Redis is provisioned for every database-backed app that supports it, so hot
+metadata and session lookups never round-trip to disk:
+
+| App | Primary store | Redis |
+|---|---|---|
+| Authentik | PostgreSQL | `authentik-redis` |
+| Lychee | MariaDB | `lychee-redis` |
+| Immich | PostgreSQL (pgvecto.rs) | `immich-redis` |
+| Teldrive | PostgreSQL | none — upstream supports only in-memory `[cache.memory]` |
+| PhotoPrism | MariaDB | none — no Redis support upstream |
+| PhotoStructure | SQLite | none |
+| PiGallery2 | SQLite | none |
+
+The CI deploy test (`tests/deploy-test/`) asserts the cache path end-to-end:
+MariaDB answers `SELECT 1` **and** its Redis side answers `PING → PONG`
+before the deploy test is allowed to go green.
+
+## 8. FUSE host requirements (one-time)
 
 `scripts/init-host.sh` automates all of this; manually it is:
 

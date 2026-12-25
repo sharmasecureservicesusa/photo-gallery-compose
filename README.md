@@ -68,6 +68,7 @@ Then follow:
 | `lint.yml` | `hadolint` (all Dockerfiles), `shellcheck` (all scripts), `yamllint` |
 | `compose-validate.yml` | `docker compose config` schema validation with dummy-safe env |
 | `build-publish.yml` | multi-arch (`amd64`+`arm64`) buildx → public GHCR |
+| `deploy-test.yml` | **deploys a lean test stack on GitHub-hosted runners** (docker **and** podman) with MinIO as a credential-free S3 stand-in: rclone mount → mergerfs union → read-only gallery apps, MariaDB + Redis, sync sidecar; assertions in `tests/deploy-test/scripts/smoke.sh` |
 
 Published public images (referenced alongside `build:` contexts):
 
@@ -78,6 +79,27 @@ ghcr.io/sharmasecureservicesusa/photo-gallery-compose/lychee-sync
 ghcr.io/sharmasecureservicesusa/photo-gallery-compose/authentik-blueprints
 ghcr.io/sharmasecureservicesusa/photo-gallery-compose/traefik-proxy
 ```
+
+## Cache & storage policy (Redis + PCI/NVMe SSD)
+
+Redis is wired for **every database-backed app that supports it** — the
+remaining apps use their own in-memory caches and take no Redis service:
+
+| App | Primary store | Redis cache |
+|---|---|---|
+| Authentik | PostgreSQL | ✅ `authentik-redis` |
+| Lychee | MariaDB | ✅ `lychee-redis` |
+| Immich | PostgreSQL (pgvecto.rs) | ✅ `immich-redis` |
+| Teldrive | PostgreSQL | ❌ in-memory `[cache.memory]` only (upstream has no Redis support) |
+| PhotoPrism | MariaDB | ❌ internal cache (no Redis support upstream) |
+| PhotoStructure | SQLite | ❌ internal cache |
+| PiGallery2 | SQLite | ❌ internal cache |
+
+**Storage placement:** point `SCRATCH_PATH` *and* the `db/` volumes at the
+PCIe/NVMe SSD — VFS cache churn, thumbnails, transcodes and database random
+I/O are the hot path; the cloud/union layer behind them is cold storage. See
+[`docs/storage-mergerfs-teldrive.md`](docs/storage-mergerfs-teldrive.md#6-nvme--ssd-placement)
+for sizing guidance.
 
 ## Security posture
 
