@@ -237,11 +237,13 @@ services:
     networks:
       - backend
     healthcheck:
+      # First boot runs 100+ Laravel migrations (can take minutes); give the
+      # app a generous window before failing the dependency wait.
       test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1/\") === false ? 1 : 0);'"]
       interval: 15s
       timeout: 5s
-      retries: 10
-      start_period: 60s
+      retries: 20
+      start_period: 180s
 
   # Sidecar: waits for the union sentinel, then non-destructive symlink sync.
   lychee-sync:

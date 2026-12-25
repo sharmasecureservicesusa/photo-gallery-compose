@@ -540,11 +540,13 @@ services:
       OIDC_CLIENT_SECRET: ${LYCHEE_OIDC_CLIENT_SECRET:-CHANGE_ME_lychee_oidc_dummy_secret}
       OIDC_ISSUER_URL: https://auth.${BASE_DOMAIN:-photos.example.com}/application/o/lychee/
     healthcheck:
+      # First boot runs 100+ Laravel migrations (can take minutes); give the
+      # app a generous window before anything depending on it fails.
       test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1/\") === false ? 1 : 0);'"]
       interval: 15s
       timeout: 5s
       retries: 10
-      start_period: 90s
+      start_period: 240s
     volumes:
       # Read-only import source (the union) — Lychee indexes via symlinks only.
       - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/import/originals:ro,rslave
