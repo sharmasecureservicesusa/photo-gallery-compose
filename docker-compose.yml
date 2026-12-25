@@ -542,7 +542,8 @@ services:
     healthcheck:
       # First boot runs 100+ Laravel migrations (can take minutes); give the
       # app a generous window before anything depending on it fails.
-      test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1/\") === false ? 1 : 0);'"]
+      # Lychee v8 serves via artisan on 8000 (no :80 listener in the image).
+      test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1:8000/\") === false ? 1 : 0);'"]
       interval: 15s
       timeout: 5s
       retries: 10
@@ -561,7 +562,7 @@ services:
       - traefik.http.routers.lychee.entrypoints=websecure
       - traefik.http.routers.lychee.tls.certresolver=letsencrypt
       - traefik.http.routers.lychee.middlewares=authentik-forwardauth@file,secure-headers@file
-      - traefik.http.services.lychee-svc.loadbalancer.server.port=80
+      - traefik.http.services.lychee-svc.loadbalancer.server.port=8000
 
   lychee-db:
     image: mariadb:${MARIADB_IMAGE_TAG:-11}

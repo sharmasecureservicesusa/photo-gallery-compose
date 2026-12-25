@@ -56,7 +56,7 @@ services:
     networks:
       - storage
     healthcheck:
-      test: ["CMD-SHELL", "rclone lsf ':s3,provider=Rclone,endpoint=http://127.0.0.1:9000,access_key_id=testuser,secret_access_key=testpassword:test-library' --config /dev/null >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "rclone lsf --config /dev/null --s3-provider Rclone --s3-endpoint http://127.0.0.1:9000 --s3-access-key-id testuser --s3-secret-access-key testpassword :s3:test-library >/dev/null 2>&1 || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -233,13 +233,14 @@ services:
         target: /app/storage/logs
     ports:
       # Test-only: direct app port for smoke checks (no edge in CI).
-      - "8080:80"
+      # Lychee v8 serves via artisan on 8000 (no :80 listener in the image).
+      - "8080:8000"
     networks:
       - backend
     healthcheck:
       # First boot runs 100+ Laravel migrations (can take minutes); give the
       # app a generous window before failing the dependency wait.
-      test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1/\") === false ? 1 : 0);'"]
+      test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1:8000/\") === false ? 1 : 0);'"]
       interval: 15s
       timeout: 5s
       retries: 20
