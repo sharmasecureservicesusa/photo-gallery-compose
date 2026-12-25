@@ -1,0 +1,11 @@
+---
+# hadolint configuration — see https://github.com/hadolint/hadolint
+#
+# DL3002 ("Last USER should not be root") is intentionally tolerated for the
+# FUSE containers (rclone-mounter, mergerfs-union): mounting FUSE filesystems
+# requires root (SYS_ADMIN + /dev/fuse). These containers only mount and
+# supervise rclone/mergerfs — they never run untrusted workloads, and the
+# capability set is pinned in docker-compose.yml.
+failure-threshold: error
+ignored:
+  - DL3002

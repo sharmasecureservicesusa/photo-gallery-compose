@@ -21,5 +21,3 @@ LABEL org.opencontainers.image.title="photo-gallery-compose traefik-proxy" \
 # Static configuration only; dynamic config is volume-mounted read-only.
 COPY traefik.yml /etc/traefik/traefik.yml
 RUN chmod 0444 /etc/traefik/traefik.yml
-
-USER root

@@ -18,14 +18,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run hadolint on every Dockerfile
+      - name: Run hadolint on every Dockerfile (repo config: .hadolint.yaml)
         run: |
           set -euo pipefail
-          docker run --rm -i hadolint/hadolint:2.12.0 < docker/rclone-mounter/Dockerfile
-          docker run --rm -i hadolint/hadolint:2.12.0 < docker/mergerfs-union/Dockerfile
-          docker run --rm -i hadolint/hadolint:2.12.0 < docker/lychee-sync/Dockerfile
-          docker run --rm -i hadolint/hadolint:2.12.0 < docker/authentik-blueprints/Dockerfile
-          docker run --rm -i hadolint/hadolint:2.12.0 < docker/traefik-proxy/Dockerfile
+          for df in docker/*/Dockerfile; do
+            docker run --rm -i \
+              -v "${PWD}/.hadolint.yaml:/root/.config/hadolint.yaml:ro" \
+              hadolint/hadolint:2.12.0 - < "${df}"
+          done
 
   shellcheck:
     name: shellcheck (shell scripts)

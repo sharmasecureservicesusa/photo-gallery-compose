@@ -30,12 +30,11 @@ x-fuse: &fuse
     - apparmor:unconfined
   restart: unless-stopped
 
-# Gallery-app originals binds are always ":ro,rslave" (see each service).
-
-x-proxy-networks: &proxy-networks
-  networks:
-    - proxy
-    - backend
+# App-facing services sit on both the edge (`proxy`) and internal (`backend`)
+# networks. The anchor is the plain list, referenced as `networks: *proxy-net`.
+x-app-networks: &proxy-net
+  - proxy
+  - backend
 
 networks:
   proxy:
@@ -115,7 +114,7 @@ services:
       - authentik-templates:/templates
       # Declarative SSO blueprints (Proxy + OIDC providers, apps, outpost)
       - ./docker/authentik-blueprints/blueprints:/blueprints:ro
-    networks: *proxy-networks
+    networks: *proxy-net
     labels:
       - traefik.enable=true
       # Authentik itself is the identity provider: NO ForwardAuth here.
@@ -430,7 +429,7 @@ services:
     volumes:
       - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/photoprism/originals:ro,rslave
       - ${SCRATCH_PATH:-./scratch}/photoprism/storage:/photoprism/storage
-    networks: *proxy-networks
+    networks: *proxy-net
     labels:
       - traefik.enable=true
       - traefik.http.routers.photoprism.rule=Host(`photoprism.${BASE_DOMAIN:-photos.example.com}`)
@@ -489,7 +488,7 @@ services:
       - ${SCRATCH_PATH:-./scratch}/photostructure/tmp:/ps/tmp
       - ${SCRATCH_PATH:-./scratch}/photostructure/config:/ps/config
       - ${SCRATCH_PATH:-./scratch}/photostructure/logs:/ps/logs
-    networks: *proxy-networks
+    networks: *proxy-net
     labels:
       - traefik.enable=true
       - traefik.http.routers.photostructure.rule=Host(`photostructure.${BASE_DOMAIN:-photos.example.com}`)
@@ -536,7 +535,7 @@ services:
       - ${SCRATCH_PATH:-./scratch}/lychee/sym:/app/public/sym
       - ${SCRATCH_PATH:-./scratch}/lychee/conf:/conf
       - ${SCRATCH_PATH:-./scratch}/lychee/logs:/app/storage/logs
-    networks: *proxy-networks
+    networks: *proxy-net
     labels:
       - traefik.enable=true
       - traefik.http.routers.lychee.rule=Host(`lychee.${BASE_DOMAIN:-photos.example.com}`)
@@ -642,7 +641,7 @@ services:
       # External library originals (read-only union); wire as an External
       # Library path in the Immich UI: /mnt/media/originals
       - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/mnt/media/originals:ro,rslave
-    networks: *proxy-networks
+    networks: *proxy-net
     labels:
       - traefik.enable=true
       # --- Mobile-app / API bypass (API-key auth, no SSO redirect) ---------
@@ -730,7 +729,7 @@ services:
       - ${SCRATCH_PATH:-./scratch}/pigallery2/config:/app/data/config
       - ${SCRATCH_PATH:-./scratch}/pigallery2/db:/app/data/db
       - ${SCRATCH_PATH:-./scratch}/pigallery2/tmp:/app/data/tmp
-    networks: *proxy-networks
+    networks: *proxy-net
     labels:
       - traefik.enable=true
       - traefik.http.routers.pigallery.rule=Host(`pigallery.${BASE_DOMAIN:-photos.example.com}`)
