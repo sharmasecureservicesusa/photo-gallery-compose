@@ -55,11 +55,15 @@ rm -f "${CACHE_DIR}/.write-test"
 log "mounting remote '${REMOTE_NAME}' at ${MOUNT_TARGET} (read-only, vfs cache ${VFS_CACHE_MAX_SIZE})"
 
 # Read-only, allow-other, full VFS caching on the dedicated scratch disk.
+# --allow-non-empty is REQUIRED in container contexts: the mount target is a
+# bind-mounted host directory, which rclone's mount guard otherwise rejects
+# as "directory already mounted" (observed on both Docker and Podman).
 # shellcheck disable=SC2086
 rclone mount \
     --config "${RCLONE_CONFIG_PATH}" \
     --read-only \
     --allow-other \
+    --allow-non-empty \
     --vfs-cache-mode full \
     --vfs-cache-max-size "${VFS_CACHE_MAX_SIZE}" \
     --dir-cache-time "${DIR_CACHE_TIME}" \
