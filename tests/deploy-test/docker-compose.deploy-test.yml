@@ -134,6 +134,11 @@ services:
         target: /mnt/merged
         bind:
           propagation: rshared
+      - type: bind
+        source: ../../mounts/merged
+        target: /union-underlying
+        bind:
+          propagation: rshared
     networks:
       - storage
     healthcheck:

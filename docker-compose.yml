@@ -385,6 +385,10 @@ services:
       - ${MOUNTS_ROOT:-./mounts}/remotes/s3:/remotes/s3:rshared
       - ${MOUNTS_ROOT:-./mounts}/remotes/teldrive:/remotes/teldrive:rshared
       - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/mnt/merged:rshared
+      # Second view of the SAME host dir (below the FUSE union) for the
+      # health sentinel: the union is read-only, so the sentinel is written
+      # here and shows through the union to apps and the host.
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/union-underlying:rshared
     networks:
       - storage
     healthcheck:

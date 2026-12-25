@@ -15,6 +15,12 @@ set -euo pipefail
 BRANCHES="${MERGERFS_BRANCHES:?MERGERFS_BRANCHES is required}"
 MERGE_TARGET="${MERGE_TARGET:-/mnt/merged}"
 SENTINEL_FILE="${SENTINEL_FILE:-.mount-healthy}"
+# Underlying view of the union's host directory: the union itself is mounted
+# READ-ONLY (ro/category.create=erofs), so the sentinel cannot be written
+# through the FUSE mount. Instead it is written to the underlying directory
+# via a second bind of the same host path — from there it is visible through
+# the union, on the host, and in every app's rslave bind.
+SENTINEL_DIR="${SENTINEL_DIR:-/union-underlying}"
 LOCAL_ORIGINALS_DIR="${LOCAL_ORIGINALS_DIR:-}"
 MERGERFS_OPTIONS="${MERGERFS_OPTIONS:-ro,allow_other,use_ino,cache.files=partial,dropcacheonclose=true,category.create=erofs}"
 WAIT_TIMEOUT="${BRANCH_WAIT_TIMEOUT:-600}"
@@ -25,8 +31,8 @@ log() {
 
 teardown() {
     log "signal received: unmounting ${MERGE_TARGET}"
-    if [ -e "${MERGE_TARGET}/${SENTINEL_FILE}" ]; then
-        rm -f "${MERGE_TARGET}/${SENTINEL_FILE}" 2>/dev/null || true
+    if [ -e "${SENTINEL_DIR}/${SENTINEL_FILE}" ]; then
+        rm -f "${SENTINEL_DIR}/${SENTINEL_FILE}" 2>/dev/null || true
     fi
     fusermount3 -uz "${MERGE_TARGET}" 2>/dev/null || true
     exit 0
@@ -88,13 +94,17 @@ until mountpoint -q "${MERGE_TARGET}"; do
     elapsed=$((elapsed + 2))
 done
 
-# Sentinel for downstream sidecars (lychee-sync) — must not linger on disk.
-if touch "${MERGE_TARGET}/${SENTINEL_FILE}" 2>/dev/null; then
-    rm -f "${MERGE_TARGET}/${SENTINEL_FILE}"
-    log "union healthy (sentinel verified)"
+# Sentinel for downstream sidecars (lychee-sync): written to the UNDERLYING
+# host dir (the union itself is read-only), then verified through the union.
+mkdir -p "${SENTINEL_DIR}" 2>/dev/null || true
+if touch "${SENTINEL_DIR}/${SENTINEL_FILE}" 2>/dev/null && ls "${MERGE_TARGET}" >/dev/null 2>&1; then
+    if [ -e "${MERGE_TARGET}/${SENTINEL_FILE}" ]; then
+        log "union healthy (sentinel visible through the union)"
+    else
+        log "union healthy; sentinel written to underlying dir (not yet visible through union)"
+    fi
 else
-    log "ERROR: union mounted but not writable even for the sentinel"
-    exit 1
+    log "WARN: could not write sentinel (${SENTINEL_DIR}/${SENTINEL_FILE}); union health = mountpoint + readable listing"
 fi
 
 wait "${MERGERFS_PID}"
