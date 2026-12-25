@@ -73,12 +73,6 @@ jobs:
           if [ ! -e /dev/fuse ]; then sudo modprobe fuse; fi
           ls -l /dev/fuse
 
-      - name: Resolve MinIO image tag (releases mirror quay.io image tags)
-        run: |
-          MINIO_TAG="$(curl -fsSL https://api.github.com/repos/minio/minio/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
-          echo "resolved MINIO_TAG=${MINIO_TAG}"
-          echo "MINIO_TAG=${MINIO_TAG}" >> "$GITHUB_ENV"
-
       - name: Generate seed images
         run: |
           python3 -m pip install --quiet --user pillow

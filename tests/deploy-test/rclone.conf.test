@@ -3,10 +3,10 @@
 
 [s3]
 type = s3
-provider = Minio
+provider = Rclone
 access_key_id = testuser
 secret_access_key = testpassword
-endpoint = http://minio:9000
+endpoint = http://s3-server:9000
 region = us-east-1
 acl = private
 no_check_bucket = true

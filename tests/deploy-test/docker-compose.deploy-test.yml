@@ -32,49 +32,35 @@ networks:
 
 services:
   # --- Test object storage (stands in for the real S3/S4 remote) ---------------
-# MinIO publishes to quay.io (Docker Hub images were withdrawn in 2025).
-# The tag is resolved at CI time from MinIO's GitHub releases (tags mirror
-# quay.io image tags), with the pinned fallback below.
-  minio:
-    image: quay.io/minio/minio:${MINIO_TAG:-RELEASE.2024-10-29T16-01-48Z}
-    container_name: dt-minio
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: testuser
-      MINIO_ROOT_PASSWORD: testpassword
-    networks:
-      - storage
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 10s
-
-  # One-shot: create the bucket and seed tiny JPEGs the galleries will index.
-  minio-seed:
-    image: quay.io/minio/minio:${MINIO_TAG:-RELEASE.2024-10-29T16-01-48Z}
-    container_name: dt-minio-seed
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: ["/bin/sh", "-c"]
+# Uses `rclone serve s3` (the official rclone image from GHCR): no third-party
+# registry dependency and no credentials needed. Buckets are directories in
+# the served root — the seeded JPEG folder becomes the `test-library` bucket.
+# NOTE: MinIO's official images went private on Docker Hub AND quay.io in
+# 2025, which is why the test stack does not use them.
+  s3-server:
+    image: ghcr.io/rclone/rclone:1.76.1
+    container_name: dt-s3-server
     command:
-      - |
-        until mc alias set local http://minio:9000 testuser testpassword >/dev/null 2>&1; do
-          echo "waiting for minio..."; sleep 2
-        done
-        mc mb --ignore-existing local/test-library
-        mc cp --recursive /seed/. local/test-library/
-        echo "seed complete: $$(mc ls local/test-library | wc -l) objects"
+      - serve
+      - s3
+      - --auth-key
+      - testuser,testpassword
+      - --addr
+      - :9000
+      - /data
     volumes:
       - type: bind
         source: ./seed/images
-        target: /seed
+        target: /data/test-library
         read_only: true
     networks:
       - storage
-    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "rclone lsf ':s3,provider=Rclone,endpoint=http://127.0.0.1:9000,access_key_id=testuser,secret_access_key=testpassword:test-library' --config /dev/null >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
 
   # --- The real mounter image against the local S3 ---------------------------
   rclone-s3:

@@ -24,7 +24,7 @@ set -euo pipefail
 
 COMPOSE_FILE="${COMPOSE_FILE:-tests/deploy-test/docker-compose.deploy-test.yml}"
 TIMEOUT="${SMOKE_TIMEOUT:-300}"
-ALL_SERVICES=(minio rclone-s3 mergerfs lychee-db lychee-redis lychee lychee-sync pigallery2)
+ALL_SERVICES=(s3-server rclone-s3 mergerfs lychee-db lychee-redis lychee lychee-sync pigallery2)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 MOUNTS_DIR="${REPO_ROOT}/mounts"
