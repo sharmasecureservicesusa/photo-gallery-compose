@@ -629,6 +629,12 @@ services:
       LYCHEE_SYNC_INTERVAL_MINUTES: ${LYCHEE_SYNC_INTERVAL_MINUTES:-15}
       SKIP_DUPLICATES: "1"
       IMPORT_VIA_SYMLINK: "1"
+      # Keep "0" in production: the operator creates the first admin via the
+      # web UI, which unlocks lychee:sync owner resolution; the sync loop
+      # retries each cycle until then. Set to "1" only for auto-bootstrap.
+      LYCHEE_SYNC_ENSURE_ADMIN: "0"
+      LYCHEE_SYNC_ADMIN_USERNAME: ${LYCHEE_SYNC_ADMIN_USERNAME:-admin}
+      LYCHEE_SYNC_ADMIN_PASSWORD: ${LYCHEE_SYNC_ADMIN_PASSWORD:-}
     volumes:
       - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/import/originals:ro,rslave
       - ${SCRATCH_PATH:-./scratch}/lychee/sym:/app/public/sym

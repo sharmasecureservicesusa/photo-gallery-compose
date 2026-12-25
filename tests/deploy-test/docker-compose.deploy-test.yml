@@ -270,6 +270,10 @@ services:
       LYCHEE_SYNC_INTERVAL_MINUTES: 1
       SKIP_DUPLICATES: "1"
       IMPORT_VIA_SYMLINK: "1"
+      # CI convenience: a fresh DB has no users; lychee:sync needs an owner.
+      LYCHEE_SYNC_ENSURE_ADMIN: "1"
+      LYCHEE_SYNC_ADMIN_USERNAME: admin
+      LYCHEE_SYNC_ADMIN_PASSWORD: deploytest_lychee_admin
     volumes:
       - type: bind
         source: ../../mounts/merged
