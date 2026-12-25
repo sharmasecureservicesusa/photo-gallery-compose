@@ -388,7 +388,9 @@ services:
       # Second view of the SAME host dir (below the FUSE union) for the
       # health sentinel: the union is read-only, so the sentinel is written
       # here and shows through the union to apps and the host.
-      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/union-underlying:rshared
+      # NO rshared suffix on purpose — a shared bind would join the peer
+      # group and receive the (read-only) FUSE union mount.
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/union-underlying
     networks:
       - storage
     healthcheck:

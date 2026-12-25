@@ -76,7 +76,9 @@ log "all upstream branches ready: uniting into ${MERGE_TARGET}"
 mkdir -p "${MERGE_TARGET}"
 
 # shellcheck disable=SC2086
-mergerfs ${BRANCH_LIST} "${MERGE_TARGET}" -o "${MERGERFS_OPTIONS}" &
+# -f: stay in the foreground — mergerfs daemonizes by default, which would
+# make the entrypoint (and container) exit immediately after mounting.
+mergerfs -f -o "${MERGERFS_OPTIONS}" ${BRANCH_LIST} "${MERGE_TARGET}" &
 MERGERFS_PID=$!
 
 # Wait for the union mountpoint itself.
@@ -96,15 +98,19 @@ done
 
 # Sentinel for downstream sidecars (lychee-sync): written to the UNDERLYING
 # host dir (the union itself is read-only), then verified through the union.
+# NOTE: this bind must NOT be rshared — shared binds form a peer group, so
+# the FUSE union mounted on MERGE_TARGET would propagate onto this path too
+# and make it read-only.
 mkdir -p "${SENTINEL_DIR}" 2>/dev/null || true
-if touch "${SENTINEL_DIR}/${SENTINEL_FILE}" 2>/dev/null && ls "${MERGE_TARGET}" >/dev/null 2>&1; then
+touch_err="$(touch "${SENTINEL_DIR}/${SENTINEL_FILE}" 2>&1 || true)"
+if [ -z "${touch_err}" ] && ls "${MERGE_TARGET}" >/dev/null 2>&1; then
     if [ -e "${MERGE_TARGET}/${SENTINEL_FILE}" ]; then
         log "union healthy (sentinel visible through the union)"
     else
         log "union healthy; sentinel written to underlying dir (not yet visible through union)"
     fi
 else
-    log "WARN: could not write sentinel (${SENTINEL_DIR}/${SENTINEL_FILE}); union health = mountpoint + readable listing"
+    log "WARN: could not write sentinel (${SENTINEL_DIR}/${SENTINEL_FILE}): ${touch_err:-unknown error}; union health = mountpoint + readable listing"
 fi
 
 wait "${MERGERFS_PID}"

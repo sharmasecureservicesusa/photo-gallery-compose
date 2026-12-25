@@ -137,8 +137,10 @@ services:
       - type: bind
         source: ../../mounts/merged
         target: /union-underlying
+        # rprivate on purpose: an rshared bind would join the peer group and
+        # receive (read-only) FUSE union mounts, defeating the sentinel write.
         bind:
-          propagation: rshared
+          propagation: rprivate
     networks:
       - storage
     healthcheck:
