@@ -281,6 +281,12 @@ services:
         read_only: true
         bind:
           propagation: rslave
+      # CRITICAL: imports create symlinks under uploads/original/<id>/ — the
+      # app and the sidecar MUST share this directory or photos would exist
+      # only inside the sidecar's ephemeral layer.
+      - type: bind
+        source: ./lychee/uploads
+        target: /app/public/uploads
       - type: bind
         source: ./lychee/sym
         target: /app/public/sym

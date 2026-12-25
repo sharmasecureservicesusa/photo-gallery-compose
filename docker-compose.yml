@@ -637,6 +637,10 @@ services:
       LYCHEE_SYNC_ADMIN_PASSWORD: ${LYCHEE_SYNC_ADMIN_PASSWORD:-}
     volumes:
       - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/import/originals:ro,rslave
+      # CRITICAL: imports create symlinks under uploads/original/<id>/ — the
+      # app and the sidecar MUST share this directory or photos would exist
+      # only inside the sidecar's ephemeral layer.
+      - ${SCRATCH_PATH:-./scratch}/lychee/uploads:/app/public/uploads
       - ${SCRATCH_PATH:-./scratch}/lychee/sym:/app/public/sym
     networks:
       - backend

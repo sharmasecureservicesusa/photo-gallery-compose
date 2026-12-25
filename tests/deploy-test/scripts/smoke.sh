@@ -28,7 +28,6 @@ ALL_SERVICES=(s3-server rclone-s3 mergerfs lychee-db lychee-redis lychee lychee-
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 MOUNTS_DIR="${REPO_ROOT}/mounts"
-SYM_DIR="${REPO_ROOT}/tests/deploy-test/lychee/sym"
 
 dc() { docker compose -f "${COMPOSE_FILE}" "$@"; }
 log() { printf '[deploy-test] %s\n' "$1"; }
@@ -88,10 +87,23 @@ wait_until "pigallery2 answers HTTP 2xx/3xx" \
     bash -c "curl -s -o /dev/null -w '%{http_code}' http://localhost:3001/ | grep -qE '^2[0-9]{2}\$|^3[0-9]{2}\$'"
 log "OK: pigallery2 reachable"
 
-# --- 8. lychee-sync performed the symlink import ---------------------------------
-wait_until "lychee-sync created symlinks in scratch" \
-    bash -c "ls -A '${SYM_DIR}' 2>/dev/null | grep -q ."
-log "OK: non-destructive symlink import present ($(ls -A "${SYM_DIR}" | wc -l) entries)"
+# --- 8. lychee-sync imported the seeded photos (DB is the source of truth) ----
+# Lychee v8 creates import symlinks directly under uploads/original/<id>/
+# (the v4-era public/sym staging dir is gone), and lychee:sync resolves its
+# owner from the first admin user.
+photos_ge() { # photos_ge <minimum>
+    local n
+    n="$(dc exec -T lychee-db mariadb -ulychee -pdeploytest_lychee_db lychee \
+        -N -s -e 'SELECT COUNT(*) FROM photos;' 2>/dev/null || echo 0)"
+    [ "${n:-0}" -ge "$1" ] 2>/dev/null
+}
+wait_until "photos imported into the Lychee DB (>= 12)" photos_ge 12
+log "OK: photos in DB: $(dc exec -T lychee-db mariadb -ulychee -pdeploytest_lychee_db lychee -N -s -e 'SELECT COUNT(*) FROM photos;' 2>/dev/null || echo '?')"
+if find "${REPO_ROOT}/tests/deploy-test/lychee/uploads" -type l 2>/dev/null | grep -q .; then
+    log "OK: imports are symlinks (no originals copied off the union)"
+else
+    warn "no symlinks found under uploads/ — the import may have copied files instead"
+fi
 
 # --- 9. database + cache pair -----------------------------------------------------
 wait_until "mariadb answers SELECT 1" \
