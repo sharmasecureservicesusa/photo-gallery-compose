@@ -29,7 +29,7 @@ jobs:
             docker run --rm -i \
               -v "${PWD}/.hadolint.yaml:/root/.config/hadolint.yaml:ro" \
               --entrypoint hadolint hadolint/hadolint:2.12.0 \
-              --failure-threshold error < "${df}"
+              --failure-threshold error - < "${df}"
           done
 
   shellcheck:
