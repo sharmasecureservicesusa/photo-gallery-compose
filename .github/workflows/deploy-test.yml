@@ -56,16 +56,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y podman
           podman --version
-          # podman.socket creates a root-owned 0660 socket; open it (0666) so
-          # the non-root runner user can drive it via the docker CLI client.
-          sudo mkdir -p /etc/systemd/system/podman.socket.d
-          sudo tee /etc/systemd/system/podman.socket.d/socket-mode.conf >/dev/null <<'EOF'
-          [Socket]
-          SocketMode=0666
-          EOF
-          sudo systemctl daemon-reload
           sudo systemctl start podman.socket
-          ls -l /run/podman/podman.sock
+          # The socket unit creates a root-owned socket under a restricted
+          # runtime dir; open both so the non-root runner user's docker CLI
+          # client can drive the rootful podman service.
+          sudo chmod 0755 /run/podman 2>/dev/null || true
+          sudo chmod 0666 /run/podman/podman.sock 2>/dev/null || true
+          ls -la /run/podman
           echo "DOCKER_HOST=unix:///run/podman/podman.sock" >> "$GITHUB_ENV"
 
       - name: Engine sanity
@@ -75,6 +72,12 @@ jobs:
           docker compose version
           if [ ! -e /dev/fuse ]; then sudo modprobe fuse; fi
           ls -l /dev/fuse
+
+      - name: Resolve MinIO image tag (releases mirror quay.io image tags)
+        run: |
+          MINIO_TAG="$(gh api repos/minio/minio/releases/latest --jq .tag_name)"
+          echo "resolved MINIO_TAG=${MINIO_TAG}"
+          echo "MINIO_TAG=${MINIO_TAG}" >> "$GITHUB_ENV"
 
       - name: Generate seed images
         run: |
