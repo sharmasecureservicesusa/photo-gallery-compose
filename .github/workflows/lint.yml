@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run hadolint on every Dockerfile (repo config: .hadolint.yaml)
+      - name: Run hadolint on every Dockerfile (repo config .hadolint.yaml)
         run: |
           set -euo pipefail
           for df in docker/*/Dockerfile; do

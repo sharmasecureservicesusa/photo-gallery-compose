@@ -25,12 +25,15 @@ jobs:
         run: cp .env.example .env
       - name: Validate compose schema
         run: docker compose config --quiet
-      - name: Fail if any CHANGE_ME placeholder leaked into a secret file check
+      - name: Assert no secret-like files are tracked
         run: |
           set -euo pipefail
-          # .env.example must contain ONLY dummy secrets — nothing real.
-          if grep -rIl --exclude-dir=.git --exclude='*.example' --exclude='.env.example' \
-               -E 'CHANGE_ME|RCLONE_OBFUSCATED_PASSWORD_PLACEHOLDER|TELEGRAM_SESSION' . ; then
-            echo "unexpected placeholder found outside example files" >&2
+          if git ls-files | grep -Ei '(^|/)\.env$|rclone\.conf$|teldrive\.toml$|acme\.json$|\.(pem|key|session|sqlite|sqlite3)$'; then
+            echo "ERROR: a secret-like file is tracked in git" >&2
             exit 1
           fi
+          grep -q 'CHANGE_ME' .env.example || {
+            echo "ERROR: .env.example lost its dummy placeholders" >&2
+            exit 1
+          }
+          echo "OK: no secret files tracked; dummy placeholders present"
