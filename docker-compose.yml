@@ -27,6 +27,10 @@ x-fuse: &fuse
   devices:
     - /dev/fuse:/dev/fuse
   security_opt:
+    # Default seccomp profiles (Docker & Podman) block mount(2) even with
+    # CAP_SYS_ADMIN; AppArmor (docker-default on Ubuntu) also restricts
+    # FUSE mounts. Both are required for the rclone/mergerfs mounters.
+    - seccomp:unconfined
     - apparmor:unconfined
   restart: unless-stopped
 

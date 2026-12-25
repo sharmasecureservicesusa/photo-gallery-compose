@@ -70,6 +70,10 @@ services:
       - SYS_ADMIN
     devices:
       - /dev/fuse:/dev/fuse
+    # equals-form so BOTH docker and podman accept the options
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
     environment:
       REMOTE_NAME: s3
       MOUNT_TARGET: /mnt/remote
@@ -107,6 +111,10 @@ services:
       - SYS_ADMIN
     devices:
       - /dev/fuse:/dev/fuse
+    # equals-form so BOTH docker and podman accept the options
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
     depends_on:
       rclone-s3:
         condition: service_healthy
