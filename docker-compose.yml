@@ -523,6 +523,7 @@ services:
     environment:
       PUID: "1000"
       PGID: "1000"
+      APP_KEY: ${LYCHEE_APP_KEY:?set LYCHEE_APP_KEY in .env (php artisan key:generate --show)}
       DB_CONNECTION: mysql
       DB_HOST: lychee-db
       DB_PORT: "3306"
@@ -538,6 +539,12 @@ services:
       OIDC_CLIENT_ID: ${LYCHEE_OIDC_CLIENT_ID:-lychee}
       OIDC_CLIENT_SECRET: ${LYCHEE_OIDC_CLIENT_SECRET:-CHANGE_ME_lychee_oidc_dummy_secret}
       OIDC_ISSUER_URL: https://auth.${BASE_DOMAIN:-photos.example.com}/application/o/lychee/
+    healthcheck:
+      test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1/\") === false ? 1 : 0);'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
     volumes:
       # Read-only import source (the union) — Lychee indexes via symlinks only.
       - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/import/originals:ro,rslave
@@ -604,6 +611,8 @@ services:
         condition: service_healthy
       lychee-db:
         condition: service_healthy
+      lychee:
+        condition: service_healthy   # schema is migrated by the app on boot
     environment:
       DB_CONNECTION: mysql
       DB_HOST: lychee-db

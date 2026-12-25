@@ -197,6 +197,7 @@ services:
     environment:
       PUID: "0"
       PGID: "0"
+      APP_KEY: base64:9DA/cDB2OiZ0BnYxx373HBYQgfFc0CnfyuH2mvvUwxo=
       DB_CONNECTION: mysql
       DB_HOST: lychee-db
       DB_PORT: "3306"
@@ -251,6 +252,8 @@ services:
         condition: service_healthy
       lychee-db:
         condition: service_healthy
+      lychee:
+        condition: service_healthy   # schema is migrated by the app on boot
     environment:
       DB_CONNECTION: mysql
       DB_HOST: lychee-db

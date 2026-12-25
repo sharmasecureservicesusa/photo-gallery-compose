@@ -124,6 +124,7 @@ else
         -e "s|CHANGE_ME_lychee_db_dummy|$(rand_hex)|" \
         -e "s|CHANGE_ME_lychee_root_dummy|$(rand_hex)|" \
         -e "s|CHANGE_ME_immich_db_dummy|$(rand_hex)|" \
+        -e "s|LYCHEE_APP_KEY=base64:9DA/cDB2OiZ0BnYxx373HBYQgfFc0CnfyuH2mvvUwxo=|LYCHEE_APP_KEY=base64:$(openssl rand -base64 32)|" \
         .env
     log "generated .env with fresh random secrets — review BASE_DOMAIN/ACME_EMAIL next"
 fi
