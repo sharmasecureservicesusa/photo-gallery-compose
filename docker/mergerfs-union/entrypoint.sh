@@ -1,0 +1,100 @@
+#!/bin/bash
+# mergerfs-union entrypoint — gates on upstream mount readiness, then unites
+# all branches into a single read-only union with graceful signal handling.
+#
+# Required env:
+#   MERGERFS_BRANCHES  colon-separated branches, each suffixed =RO
+#                      (e.g. /remotes/mega=RO:/remotes/s3=RO:/remotes/teldrive=RO)
+#   MERGE_TARGET       container-side union mountpoint (/mnt/merged)
+#   SENTINEL_FILE      sentinel created on the union once healthy (.mount-healthy)
+# Optional env:
+#   LOCAL_ORIGINALS_DIR  container path of an extra read-only local branch
+#   MERGERFS_OPTIONS     mergerfs option string (see docker-compose.yml)
+set -euo pipefail
+
+BRANCHES="${MERGERFS_BRANCHES:?MERGERFS_BRANCHES is required}"
+MERGE_TARGET="${MERGE_TARGET:-/mnt/merged}"
+SENTINEL_FILE="${SENTINEL_FILE:-.mount-healthy}"
+LOCAL_ORIGINALS_DIR="${LOCAL_ORIGINALS_DIR:-}"
+MERGERFS_OPTIONS="${MERGERFS_OPTIONS:-ro,allow_other,use_ino,cache.files=partial,dropcacheonclose=true,category.create=erofs}"
+WAIT_TIMEOUT="${BRANCH_WAIT_TIMEOUT:-600}"
+
+log() {
+    printf '[mergerfs-union] %s\n' "$1"
+}
+
+teardown() {
+    log "signal received: unmounting ${MERGE_TARGET}"
+    if [ -e "${MERGE_TARGET}/${SENTINEL_FILE}" ]; then
+        rm -f "${MERGE_TARGET}/${SENTINEL_FILE}" 2>/dev/null || true
+    fi
+    fusermount3 -uz "${MERGE_TARGET}" 2>/dev/null || true
+    exit 0
+}
+trap teardown TERM INT
+
+# --- Collect branch mountpoints (strip the =RO/=RW suffix) -------------------
+MOUNTPOINTS=""
+BRANCH_LIST="${BRANCHES}"
+if [ -n "${LOCAL_ORIGINALS_DIR}" ] && [ -d "${LOCAL_ORIGINALS_DIR}" ]; then
+    BRANCH_LIST="${BRANCH_LIST}:${LOCAL_ORIGINALS_DIR}=RO"
+    log "adding local originals branch: ${LOCAL_ORIGINALS_DIR} (RO)"
+fi
+IFS=':' read -r -a BRANCH_ARRAY <<< "${BRANCH_LIST}"
+for branch in "${BRANCH_ARRAY[@]}"; do
+    [ -z "${branch}" ] && continue
+    MOUNTPOINTS="${MOUNTPOINTS} ${branch%%=*}"
+done
+log "upstream branches:${MOUNTPOINTS}"
+
+# --- Wait until every upstream branch is a live FUSE mount -------------------
+elapsed=0
+while :; do
+    ready="true"
+    for mp in ${MOUNTPOINTS}; do
+        if ! mountpoint -q "${mp}"; then
+            ready="false"
+            log "waiting for upstream branch ${mp} ..."
+        fi
+    done
+    [ "${ready}" = "true" ] && break
+    if [ "${elapsed}" -ge "${WAIT_TIMEOUT}" ]; then
+        log "ERROR: upstream branches not ready after ${WAIT_TIMEOUT}s"
+        exit 1
+    fi
+    sleep 5
+    elapsed=$((elapsed + 5))
+done
+
+log "all upstream branches ready: uniting into ${MERGE_TARGET}"
+mkdir -p "${MERGE_TARGET}"
+
+# shellcheck disable=SC2086
+mergerfs ${BRANCH_LIST} "${MERGE_TARGET}" -o "${MERGERFS_OPTIONS}" &
+MERGERFS_PID=$!
+
+# Wait for the union mountpoint itself.
+elapsed=0
+until mountpoint -q "${MERGE_TARGET}"; do
+    if ! kill -0 "${MERGERFS_PID}" 2>/dev/null; then
+        log "ERROR: mergerfs exited before mounting"
+        exit 1
+    fi
+    if [ "${elapsed}" -ge 60 ]; then
+        log "ERROR: union mountpoint not ready after 60s"
+        exit 1
+    fi
+    sleep 2
+    elapsed=$((elapsed + 2))
+done
+
+# Sentinel for downstream sidecars (lychee-sync) — must not linger on disk.
+if touch "${MERGE_TARGET}/${SENTINEL_FILE}" 2>/dev/null; then
+    rm -f "${MERGE_TARGET}/${SENTINEL_FILE}"
+    log "union healthy (sentinel verified)"
+else
+    log "ERROR: union mounted but not writable even for the sentinel"
+    exit 1
+fi
+
+wait "${MERGERFS_PID}"

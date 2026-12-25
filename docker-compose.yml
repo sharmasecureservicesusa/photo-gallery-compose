@@ -1,0 +1,744 @@
+# =============================================================================
+# photo-gallery-compose
+# A self-hosted photo gallery stack backed by a read-only cloud union
+# (MEGA + S3/S4 + Teldrive over Telegram) via rclone FUSE mounts + MergerFS,
+# fronted by Traefik v3 with Authentik SSO (ForwardAuth + native OIDC).
+#
+# NETWORK ISOLATION: only `traefik` maps host ports (80/443). Three isolated
+# networks: `proxy` (edge), `storage` (FUSE mounters), `backend` (databases).
+#
+# DEPLOYMENT SAFETY: this stack is never deployed from CI. All linting,
+# schema validation, builds and registry publishing run in GitHub Actions.
+# =============================================================================
+
+name: photo-gallery
+
+# --- Shared YAML anchors -----------------------------------------------------
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Common bits for every FUSE container (rclone mounters + mergerfs).
+x-fuse: &fuse
+  cap_add:
+    - SYS_ADMIN
+  devices:
+    - /dev/fuse:/dev/fuse
+  security_opt:
+    - apparmor:unconfined
+  restart: unless-stopped
+
+# Gallery-app originals binds are always ":ro,rslave" (see each service).
+
+x-proxy-networks: &proxy-networks
+  networks:
+    - proxy
+    - backend
+
+networks:
+  proxy:
+    name: photo-gallery_proxy
+    driver: bridge
+  storage:
+    name: photo-gallery_storage
+    driver: bridge
+  backend:
+    name: photo-gallery_backend
+    driver: bridge
+    # NOTE: intentionally not `internal: true` — Immich ML downloads its
+    # models at first run. Isolation is achieved by keeping this network
+    # separate from `proxy` and `storage`; nothing on it is published.
+
+services:
+  # ===========================================================================
+  # 1. REVERSE PROXY — Traefik v3 (static config baked into the custom image;
+  #    dynamic middlewares/routers via file provider + container labels).
+  # ===========================================================================
+  traefik:
+    image: ${GHCR_NAMESPACE:-ghcr.io/sharmasecureservicesusa/photo-gallery-compose}/traefik-proxy:${GLUE_IMAGE_TAG:-latest}
+    build:
+      context: ./docker/traefik-proxy
+    container_name: pgc-traefik
+    restart: unless-stopped
+    logging: *default-logging
+    ports:
+      - "80:80/tcp"    # HTTP -> HTTPS redirect only
+      - "443:443/tcp"  # TLS edge
+    environment:
+      - ACME_EMAIL=${ACME_EMAIL:-you@example.com}
+    volumes:
+      # ACME certificate store (host-created with 0600 by scripts/init-host.sh)
+      - ./config/traefik/acme.json:/data/acme.json
+      # Dynamic config: middlewares (ForwardAuth + security headers) & TLS options
+      - ./config/traefik/dynamic:/etc/traefik/dynamic:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ===========================================================================
+  # 2. AUTHENTIK SSO (server + worker + postgres + redis). The embedded proxy
+  #    outpost inside authentik-server serves the Traefik ForwardAuth endpoint.
+  #    Declarative blueprints (proxy + OIDC providers, applications, outpost
+  #    bindings) are baked into the custom authentik-blueprints image and
+  #    mounted read-only into /blueprints.
+  # ===========================================================================
+  authentik-server:
+    image: ghcr.io/goauthentik/server:2024.12
+    container_name: pgc-authentik-server
+    restart: unless-stopped
+    logging: *default-logging
+    command: server
+    depends_on:
+      authentik-db:
+        condition: service_healthy
+      authentik-redis:
+        condition: service_healthy
+    environment:
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?set AUTHENTIK_SECRET_KEY in .env}
+      AUTHENTIK_POSTGRESQL__HOST: authentik-db
+      AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_PG_DB:-authentik}
+      AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_PG_USER:-authentik}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:?set AUTHENTIK_PG_PASSWORD in .env}
+      AUTHENTIK_REDIS__HOST: authentik-redis
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+      AUTHENTIK_WEB__URL: https://auth.${BASE_DOMAIN:-photos.example.com}
+    volumes:
+      - authentik-media:/media
+      - authentik-templates:/templates
+      # Declarative SSO blueprints (Proxy + OIDC providers, apps, outpost)
+      - ./docker/authentik-blueprints/blueprints:/blueprints:ro
+    networks: *proxy-networks
+    labels:
+      - traefik.enable=true
+      # Authentik itself is the identity provider: NO ForwardAuth here.
+      - traefik.http.routers.authentik.rule=Host(`auth.${BASE_DOMAIN:-photos.example.com}`)
+      - traefik.http.routers.authentik.entrypoints=websecure
+      - traefik.http.routers.authentik.tls.certresolver=letsencrypt
+      - traefik.http.routers.authentik.middlewares=secure-headers@file
+      - traefik.http.services.authentik-svc.loadbalancer.server.port=9000
+
+  authentik-worker:
+    image: ghcr.io/goauthentik/server:2024.12
+    container_name: pgc-authentik-worker
+    restart: unless-stopped
+    logging: *default-logging
+    command: worker
+    depends_on:
+      authentik-db:
+        condition: service_healthy
+      authentik-redis:
+        condition: service_healthy
+    environment:
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?set AUTHENTIK_SECRET_KEY in .env}
+      AUTHENTIK_POSTGRESQL__HOST: authentik-db
+      AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_PG_DB:-authentik}
+      AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_PG_USER:-authentik}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:?set AUTHENTIK_PG_PASSWORD in .env}
+      AUTHENTIK_REDIS__HOST: authentik-redis
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+      AUTHENTIK_WEB__URL: https://auth.${BASE_DOMAIN:-photos.example.com}
+    user: root
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - authentik-media:/media
+      - authentik-templates:/templates
+      - ./docker/authentik-blueprints/blueprints:/blueprints:ro
+    networks:
+      - backend
+
+  authentik-db:
+    image: postgres:16-alpine
+    container_name: pgc-authentik-db
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${AUTHENTIK_PG_DB:-authentik}
+      POSTGRES_USER: ${AUTHENTIK_PG_USER:-authentik}
+      POSTGRES_PASSWORD: ${AUTHENTIK_PG_PASSWORD:?set AUTHENTIK_PG_PASSWORD in .env}
+    volumes:
+      - ./db/authentik:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AUTHENTIK_PG_USER:-authentik} -d ${AUTHENTIK_PG_DB:-authentik}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  authentik-redis:
+    image: redis:${REDIS_IMAGE_TAG:-7-alpine}
+    container_name: pgc-authentik-redis
+    restart: unless-stopped
+    logging: *default-logging
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ===========================================================================
+  # 3. TELDRIVE — Telegram-backed cloud drive: web UI behind Authentik, plus an
+  #    internal WebDAV endpoint consumed by the rclone-teldrive mounter over
+  #    the backend network (never exposed to the internet).
+  # ===========================================================================
+  teldrive:
+    image: ghcr.io/tgdrive/teldrive:${TELDRIVE_IMAGE_TAG:-2.0.20}
+    container_name: pgc-teldrive
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      teldrive-db:
+        condition: service_healthy
+    environment:
+      TELDRIVE_DB_URI: postgres://${TELDRIVE_DB_USER:-teldrive}:${TELDRIVE_DB_PASSWORD:?set TELDRIVE_DB_PASSWORD in .env}@teldrive-db:5432/${TELDRIVE_DB:-teldrive}
+      TELDRIVE_SESSION: ${TELDRIVE_SESSION:?set TELDRIVE_SESSION in .env (Telegram session string)}
+      TELDRIVE_APP_ID: ${TELDRIVE_APP_ID:-000000}
+      TELDRIVE_APP_HASH: ${TELDRIVE_APP_HASH:?set TELDRIVE_APP_HASH in .env}
+      TELDRIVE_BOT_TOKEN: ${TELDRIVE_BOT_TOKEN:?set TELDRIVE_BOT_TOKEN in .env}
+      TELDRIVE_JWT_SECRET: ${TELDRIVE_JWT_SECRET:?set TELDRIVE_JWT_SECRET in .env}
+      TELDRIVE_PORT: ${TELDRIVE_PORT:-8080}
+      TELDRIVE_CONFIG: /etc/teldrive/config.toml
+    volumes:
+      - ./config/teldrive.toml:/etc/teldrive/config.toml:ro
+    networks:
+      - proxy
+      - backend
+    labels:
+      - traefik.enable=true
+      # --- WebDAV + API bypass (token/session auth, no SSO redirect) -------
+      # Higher priority so rclone/clients are never bounced to Authentik.
+      - traefik.http.routers.teldrive-dav.rule=Host(`teldrive.${BASE_DOMAIN:-photos.example.com}`) && (PathPrefix(`/dav`) || PathPrefix(`/api`))
+      - traefik.http.routers.teldrive-dav.entrypoints=websecure
+      - traefik.http.routers.teldrive-dav.priority=100
+      - traefik.http.routers.teldrive-dav.tls.certresolver=letsencrypt
+      - traefik.http.routers.teldrive-dav.middlewares=secure-headers@file
+      # --- Web UI: behind Authentik ForwardAuth -----------------------------
+      - traefik.http.routers.teldrive.rule=Host(`teldrive.${BASE_DOMAIN:-photos.example.com}`)
+      - traefik.http.routers.teldrive.entrypoints=websecure
+      - traefik.http.routers.teldrive.tls.certresolver=letsencrypt
+      - traefik.http.routers.teldrive.middlewares=authentik-forwardauth@file,secure-headers@file
+      - traefik.http.services.teldrive-svc.loadbalancer.server.port=${TELDRIVE_PORT:-8080}
+
+  teldrive-db:
+    image: postgres:16-alpine
+    container_name: pgc-teldrive-db
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${TELDRIVE_DB:-teldrive}
+      POSTGRES_USER: ${TELDRIVE_DB_USER:-teldrive}
+      POSTGRES_PASSWORD: ${TELDRIVE_DB_PASSWORD:?set TELDRIVE_DB_PASSWORD in .env}
+    volumes:
+      - ./db/teldrive:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${TELDRIVE_DB_USER:-teldrive} -d ${TELDRIVE_DB:-teldrive}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ===========================================================================
+  # 4. RCLONE CLOUD MOUNTERS — read-only FUSE mounts of MEGA, S3/S4-compatible
+  #    object storage and Teldrive (WebDAV) with a shared VFS cache on the
+  #    dedicated scratch disk. Mountpoint readiness is the healthcheck.
+  # ===========================================================================
+  rclone-mega:
+    <<: *fuse
+    image: ${GHCR_NAMESPACE:-ghcr.io/sharmasecureservicesusa/photo-gallery-compose}/rclone-mounter:${GLUE_IMAGE_TAG:-latest}
+    build:
+      context: ./docker/rclone-mounter
+    container_name: pgc-rclone-mega
+    logging: *default-logging
+    environment:
+      REMOTE_NAME: mega
+      MOUNT_TARGET: /mnt/remote
+      RCLONE_CONFIG_PATH: /config/rclone.conf
+      RCLONE_VFS_CACHE_DIR: /cache
+      RCLONE_VFS_CACHE_MAX_SIZE: ${RCLONE_VFS_CACHE_MAX_SIZE:-25G}
+      RCLONE_DIR_CACHE_TIME: ${RCLONE_DIR_CACHE_TIME:-5m}
+      RCLONE_VFS_READ_CHUNK_SIZE: ${RCLONE_VFS_READ_CHUNK_SIZE:-16M}
+      RCLONE_BUFFER_SIZE: ${RCLONE_BUFFER_SIZE:-16M}
+      EXTRA_MOUNT_OPTS: ""
+    volumes:
+      - ${RCLONE_CONFIG:-./config/rclone.conf}:/config/rclone.conf:ro
+      # VFS cache lives on the dedicated scratch disk, per-remote subfolder.
+      - ${SCRATCH_PATH:-./scratch}/rclone-vfs/mega:/cache
+      # rshared: the mount (and future remounts) propagate to the host & peers.
+      - ${MOUNTS_ROOT:-./mounts}/remotes/mega:/mnt/remote:rshared
+    networks:
+      - storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  rclone-s3:
+    <<: *fuse
+    image: ${GHCR_NAMESPACE:-ghcr.io/sharmasecureservicesusa/photo-gallery-compose}/rclone-mounter:${GLUE_IMAGE_TAG:-latest}
+    build:
+      context: ./docker/rclone-mounter
+    container_name: pgc-rclone-s3
+    logging: *default-logging
+    environment:
+      REMOTE_NAME: s3
+      MOUNT_TARGET: /mnt/remote
+      RCLONE_CONFIG_PATH: /config/rclone.conf
+      RCLONE_VFS_CACHE_DIR: /cache
+      RCLONE_VFS_CACHE_MAX_SIZE: ${RCLONE_VFS_CACHE_MAX_SIZE:-25G}
+      RCLONE_DIR_CACHE_TIME: ${RCLONE_DIR_CACHE_TIME:-5m}
+      RCLONE_VFS_READ_CHUNK_SIZE: ${RCLONE_VFS_READ_CHUNK_SIZE:-16M}
+      RCLONE_BUFFER_SIZE: ${RCLONE_BUFFER_SIZE:-16M}
+      EXTRA_MOUNT_OPTS: ""
+    volumes:
+      - ${RCLONE_CONFIG:-./config/rclone.conf}:/config/rclone.conf:ro
+      - ${SCRATCH_PATH:-./scratch}/rclone-vfs/s3:/cache
+      - ${MOUNTS_ROOT:-./mounts}/remotes/s3:/mnt/remote:rshared
+    networks:
+      - storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  rclone-teldrive:
+    <<: *fuse
+    image: ${GHCR_NAMESPACE:-ghcr.io/sharmasecureservicesusa/photo-gallery-compose}/rclone-mounter:${GLUE_IMAGE_TAG:-latest}
+    build:
+      context: ./docker/rclone-mounter
+    container_name: pgc-rclone-teldrive
+    logging: *default-logging
+    environment:
+      REMOTE_NAME: teldrive
+      MOUNT_TARGET: /mnt/remote
+      RCLONE_CONFIG_PATH: /config/rclone.conf
+      RCLONE_VFS_CACHE_DIR: /cache
+      RCLONE_VFS_CACHE_MAX_SIZE: ${RCLONE_VFS_CACHE_MAX_SIZE:-25G}
+      RCLONE_DIR_CACHE_TIME: ${RCLONE_DIR_CACHE_TIME:-5m}
+      RCLONE_VFS_READ_CHUNK_SIZE: ${RCLONE_VFS_READ_CHUNK_SIZE:-16M}
+      RCLONE_BUFFER_SIZE: ${RCLONE_BUFFER_SIZE:-16M}
+      EXTRA_MOUNT_OPTS: ""
+    volumes:
+      - ${RCLONE_CONFIG:-./config/rclone.conf}:/config/rclone.conf:ro
+      - ${SCRATCH_PATH:-./scratch}/rclone-vfs/teldrive:/cache
+      - ${MOUNTS_ROOT:-./mounts}/remotes/teldrive:/mnt/remote:rshared
+    networks:
+      - storage
+      - backend   # reaches Teldrive WebDAV (http://teldrive:8080/dav) internally
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ===========================================================================
+  # 5. MERGERFS UNION — unites the read-only cloud mounts (plus the optional
+  #    local originals dir) into one master media path, read-only, with
+  #    category.create=erofs so nothing can ever be written to the union.
+  # ===========================================================================
+  mergerfs:
+    <<: *fuse
+    image: ${GHCR_NAMESPACE:-ghcr.io/sharmasecureservicesusa/photo-gallery-compose}/mergerfs-union:${GLUE_IMAGE_TAG:-latest}
+    build:
+      context: ./docker/mergerfs-union
+    container_name: pgc-mergerfs
+    logging: *default-logging
+    depends_on:
+      rclone-mega:
+        condition: service_healthy
+      rclone-s3:
+        condition: service_healthy
+      rclone-teldrive:
+        condition: service_healthy
+    environment:
+      # Upstream branches: each read-only (=RO); optional local originals via
+      # LOCAL_ORIGINALS_DIR being set (handled in entrypoint).
+      MERGERFS_BRANCHES: /remotes/mega=RO:/remotes/s3=RO:/remotes/teldrive=RO
+      MERGERFS_OPTIONS: ${MERGERFS_OPTIONS:-ro,allow_other,use_ino,cache.files=partial,dropcacheonclose=true,category.create=erofs}
+      MERGE_TARGET: /mnt/merged
+      # Sentinel file created on the union once healthy; lychee-sync waits on it.
+      SENTINEL_FILE: .mount-healthy
+      LOCAL_ORIGINALS_DIR: ${LOCAL_ORIGINALS_DIR:-}
+    volumes:
+      - ${MOUNTS_ROOT:-./mounts}/remotes/mega:/remotes/mega:rshared
+      - ${MOUNTS_ROOT:-./mounts}/remotes/s3:/remotes/s3:rshared
+      - ${MOUNTS_ROOT:-./mounts}/remotes/teldrive:/remotes/teldrive:rshared
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/mnt/merged:rshared
+    networks:
+      - storage
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ===========================================================================
+  # 6. PHOTO & GALLERY APPS — each consumes the read-only union via
+  #    ":ro,rslave" and keeps ALL writable state on its own scratch slice.
+  # ===========================================================================
+
+  # ---- PhotoPrism -----------------------------------------------------------
+  photoprism:
+    image: photoprism/photoprism:${PHOTOPRISM_IMAGE_TAG:-latest}
+    container_name: pgc-photoprism
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+      photoprism-db:
+        condition: service_healthy
+    stop_grace_period: 30s
+    security_opt:
+      - seccomp:unconfined
+      - apparmor:unconfined
+    environment:
+      PHOTOPRISM_READONLY: "true"          # originals are never modified
+      PHOTOPRISM_ADMIN_USER: ${PHOTOPRISM_ADMIN_USER:-admin}
+      PHOTOPRISM_ADMIN_PASSWORD: ${PHOTOPRISM_ADMIN_PASSWORD:?set PHOTOPRISM_ADMIN_PASSWORD in .env}
+      PHOTOPRISM_SITE_URL: ${PHOTOPRISM_SITE_URL:-https://photoprism.photos.example.com}
+      PHOTOPRISM_DISABLE_TLS: "false"
+      PHOTOPRISM_DEFAULT_TLS: "true"
+      PHOTOPRISM_ORIGINALS_LIMIT: "5000"
+      PHOTOPRISM_HTTP_COMPRESSION: "gzip"
+      PHOTOPRISM_DATABASE_DRIVER: mysql
+      PHOTOPRISM_DATABASE_SERVER: photoprism-db:3306
+      PHOTOPRISM_DATABASE_NAME: ${MYSQL_PHOTOPRISM_DB:-photoprism}
+      PHOTOPRISM_DATABASE_USER: ${MYSQL_PHOTOPRISM_USER:-photoprism}
+      PHOTOPRISM_DATABASE_PASSWORD: ${MYSQL_PHOTOPRISM_PASSWORD:?set MYSQL_PHOTOPRISM_PASSWORD in .env}
+      PHOTOPRISM_DISABLE_WEBDAV: "true"    # read-only library: no WebDAV writes
+      PHOTOPRISM_INDEX_SCHEDULE: "0 */6 * * *"
+    volumes:
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/photoprism/originals:ro,rslave
+      - ${SCRATCH_PATH:-./scratch}/photoprism/storage:/photoprism/storage
+    networks: *proxy-networks
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.photoprism.rule=Host(`photoprism.${BASE_DOMAIN:-photos.example.com}`)
+      - traefik.http.routers.photoprism.entrypoints=websecure
+      - traefik.http.routers.photoprism.tls.certresolver=letsencrypt
+      - traefik.http.routers.photoprism.middlewares=authentik-forwardauth@file,secure-headers@file
+      - traefik.http.services.photoprism-svc.loadbalancer.server.port=2342
+
+  photoprism-db:
+    image: mariadb:${MARIADB_IMAGE_TAG:-11}
+    container_name: pgc-photoprism-db
+    restart: unless-stopped
+    logging: *default-logging
+    command: ["--innodb-buffer-pool-size=256M", "--transaction-isolation=READ-COMMITTED", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--max-connections=512", "--innodb-rollback-on-timeout=OFF", "--innodb-lock-wait-timeout=50"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_PHOTOPRISM_DB:-photoprism}
+      MYSQL_USER: ${MYSQL_PHOTOPRISM_USER:-photoprism}
+      MYSQL_PASSWORD: ${MYSQL_PHOTOPRISM_PASSWORD:?set MYSQL_PHOTOPRISM_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PHOTOPRISM_ROOT_PASSWORD:?set MYSQL_PHOTOPRISM_ROOT_PASSWORD in .env}
+    volumes:
+      - ./db/photoprism:/var/lib/mysql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ---- PhotoStructure for Servers --------------------------------------------
+  photostructure:
+    image: photostructure/server:${PHOTOSTRUCTURE_IMAGE_TAG:-latest}
+    container_name: pgc-photostructure
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+    stop_grace_period: 60s
+    environment:
+      # Keep originals strictly read-only: never copy library files to scratch.
+      PS_COPY_ASSETS_TO_LIBRARY: "false"
+      PS_FORCE_LOCAL_DB_REPLICA: "true"
+      # Cloud/FUSE tuning: patient mounts + low scan concurrency.
+      PS_MOUNT_TIMEOUT_MS: ${PS_MOUNT_TIMEOUT_MS:-10000}
+      PS_SYNC_FILE_CONCURRENCY: ${PS_SYNC_FILE_CONCURRENCY:-1}
+      PS_SYNC_DIR_CONCURRENCY: ${PS_SYNC_DIR_CONCURRENCY:-1}
+      PS_SYNC_MAX_FILE_SIZE_BYTES: ${PS_SYNC_MAX_FILE_SIZE_BYTES:-4294967296}
+      PS_LOG_LEVEL: info
+      PS_DISABLE_HTTPS: "true"   # TLS terminates at Traefik
+      PS_PORT: "1787"
+    volumes:
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/ps/originals:ro,rslave
+      - ${SCRATCH_PATH:-./scratch}/photostructure/library:/ps/library
+      - ${SCRATCH_PATH:-./scratch}/photostructure/tmp:/ps/tmp
+      - ${SCRATCH_PATH:-./scratch}/photostructure/config:/ps/config
+      - ${SCRATCH_PATH:-./scratch}/photostructure/logs:/ps/logs
+    networks: *proxy-networks
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.photostructure.rule=Host(`photostructure.${BASE_DOMAIN:-photos.example.com}`)
+      - traefik.http.routers.photostructure.entrypoints=websecure
+      - traefik.http.routers.photostructure.tls.certresolver=letsencrypt
+      - traefik.http.routers.photostructure.middlewares=authentik-forwardauth@file,secure-headers@file
+      - traefik.http.services.photostructure-svc.loadbalancer.server.port=1787
+
+  # ---- Lychee (v5) + MariaDB + Redis + sync sidecar ----------------------------
+  lychee:
+    image: lycheeorg/lychee:${LYCHEE_IMAGE_TAG:-v8.0.0}
+    container_name: pgc-lychee
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+      lychee-db:
+        condition: service_healthy
+      lychee-redis:
+        condition: service_healthy
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      DB_CONNECTION: mysql
+      DB_HOST: lychee-db
+      DB_PORT: "3306"
+      DB_DATABASE: ${LYCHEE_DB:-lychee}
+      DB_USERNAME: ${LYCHEE_DB_USER:-lychee}
+      DB_PASSWORD: ${LYCHEE_DB_PASSWORD:?set LYCHEE_DB_PASSWORD in .env}
+      REDIS_URL: redis://lychee-redis:6379
+      APP_URL: https://lychee.${BASE_DOMAIN:-photos.example.com}
+      APP_FORCE_HTTPS: "true"
+      TRUSTED_PROXIES: "172.16.0.0/12"
+      # Native OIDC via Authentik (see docs/authentik-sso.md)
+      OIDC_ENABLED: "false"   # flip to "true" after client secret is issued
+      OIDC_CLIENT_ID: ${LYCHEE_OIDC_CLIENT_ID:-lychee}
+      OIDC_CLIENT_SECRET: ${LYCHEE_OIDC_CLIENT_SECRET:-CHANGE_ME_lychee_oidc_dummy_secret}
+      OIDC_ISSUER_URL: https://auth.${BASE_DOMAIN:-photos.example.com}/application/o/lychee/
+    volumes:
+      # Read-only import source (the union) — Lychee indexes via symlinks only.
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/import/originals:ro,rslave
+      - ${SCRATCH_PATH:-./scratch}/lychee/uploads:/app/public/uploads
+      - ${SCRATCH_PATH:-./scratch}/lychee/sym:/app/public/sym
+      - ${SCRATCH_PATH:-./scratch}/lychee/conf:/conf
+      - ${SCRATCH_PATH:-./scratch}/lychee/logs:/app/storage/logs
+    networks: *proxy-networks
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.lychee.rule=Host(`lychee.${BASE_DOMAIN:-photos.example.com}`)
+      - traefik.http.routers.lychee.entrypoints=websecure
+      - traefik.http.routers.lychee.tls.certresolver=letsencrypt
+      - traefik.http.routers.lychee.middlewares=authentik-forwardauth@file,secure-headers@file
+      - traefik.http.services.lychee-svc.loadbalancer.server.port=80
+
+  lychee-db:
+    image: mariadb:${MARIADB_IMAGE_TAG:-11}
+    container_name: pgc-lychee-db
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      MYSQL_DATABASE: ${LYCHEE_DB:-lychee}
+      MYSQL_USER: ${LYCHEE_DB_USER:-lychee}
+      MYSQL_PASSWORD: ${LYCHEE_DB_PASSWORD:?set LYCHEE_DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${LYCHEE_DB_ROOT_PASSWORD:?set LYCHEE_DB_ROOT_PASSWORD in .env}
+    volumes:
+      - ./db/lychee:/var/lib/mysql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  lychee-redis:
+    image: redis:${REDIS_IMAGE_TAG:-7-alpine}
+    container_name: pgc-lychee-redis
+    restart: unless-stopped
+    logging: *default-logging
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Cron/CLI sidecar: waits for the mergerfs sentinel file, then performs
+  # NON-destructive, duplicate-skipping symlink syncs so a temporary cloud
+  # outage can never wipe indexed albums.
+  lychee-sync:
+    image: ${GHCR_NAMESPACE:-ghcr.io/sharmasecureservicesusa/photo-gallery-compose}/lychee-sync:${GLUE_IMAGE_TAG:-latest}
+    build:
+      context: ./docker/lychee-sync
+    container_name: pgc-lychee-sync
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+      lychee-db:
+        condition: service_healthy
+    environment:
+      DB_CONNECTION: mysql
+      DB_HOST: lychee-db
+      DB_PORT: "3306"
+      DB_DATABASE: ${LYCHEE_DB:-lychee}
+      DB_USERNAME: ${LYCHEE_DB_USER:-lychee}
+      DB_PASSWORD: ${LYCHEE_DB_PASSWORD:?set LYCHEE_DB_PASSWORD in .env}
+      REDIS_URL: redis://lychee-redis:6379
+      IMPORT_SOURCE: /import/originals
+      SENTINEL_FILE: /import/originals/.mount-healthy
+      LYCHEE_SYNC_INTERVAL_MINUTES: ${LYCHEE_SYNC_INTERVAL_MINUTES:-15}
+      SKIP_DUPLICATES: "1"
+      IMPORT_VIA_SYMLINK: "1"
+    volumes:
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/import/originals:ro,rslave
+      - ${SCRATCH_PATH:-./scratch}/lychee/sym:/app/public/sym
+    networks:
+      - backend
+
+  # ---- Immich (server + machine-learning + redis + pgvecto.rs postgres) -------
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_SERVER_IMAGE_TAG:-v1.112.1}
+    container_name: pgc-immich-server
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+      immich-redis:
+        condition: service_healthy
+      immich-db:
+        condition: service_healthy
+    command: ["start.sh", "immich"]
+    environment:
+      IMMICH_WORKERS_EXCLUDE: "api"   # single-container mode keeps API+microservices
+      DB_HOSTNAME: immich-db
+      DB_PORT: "5432"
+      DB_USERNAME: ${IMMICH_DB_USER:-immich}
+      DB_PASSWORD: ${IMMICH_DB_PASSWORD:?set IMMICH_DB_PASSWORD in .env}
+      DB_DATABASE_NAME: ${IMMICH_DB_NAME:-immich}
+      REDIS_HOSTNAME: immich-redis
+      IMMICH_MACHINE_LEARNING_URL: http://immich-machine-learning:3003
+    volumes:
+      - ${SCRATCH_PATH:-./scratch}/immich/upload:/usr/src/app/upload
+      # External library originals (read-only union); wire as an External
+      # Library path in the Immich UI: /mnt/media/originals
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/mnt/media/originals:ro,rslave
+    networks: *proxy-networks
+    labels:
+      - traefik.enable=true
+      # --- Mobile-app / API bypass (API-key auth, no SSO redirect) ---------
+      - traefik.http.routers.immich-api.rule=Host(`immich.${BASE_DOMAIN:-photos.example.com}`) && (PathPrefix(`/api`) || PathPrefix(`/socket.io`) || PathPrefix(`/.well-known/immich`))
+      - traefik.http.routers.immich-api.entrypoints=websecure
+      - traefik.http.routers.immich-api.priority=100
+      - traefik.http.routers.immich-api.tls.certresolver=letsencrypt
+      - traefik.http.routers.immich-api.middlewares=secure-headers@file
+      # --- Web UI: behind Authentik ForwardAuth ----------------------------
+      - traefik.http.routers.immich.rule=Host(`immich.${BASE_DOMAIN:-photos.example.com}`)
+      - traefik.http.routers.immich.entrypoints=websecure
+      - traefik.http.routers.immich.tls.certresolver=letsencrypt
+      - traefik.http.routers.immich.middlewares=authentik-forwardauth@file,secure-headers@file
+      - traefik.http.services.immich-svc.loadbalancer.server.port=2283
+
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_SERVER_IMAGE_TAG:-v1.112.1}
+    container_name: pgc-immich-ml
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      immich-db:
+        condition: service_healthy
+    environment:
+      DB_HOSTNAME: immich-db
+      DB_PORT: "5432"
+      DB_USERNAME: ${IMMICH_DB_USER:-immich}
+      DB_PASSWORD: ${IMMICH_DB_PASSWORD:?set IMMICH_DB_PASSWORD in .env}
+      DB_DATABASE_NAME: ${IMMICH_DB_NAME:-immich}
+      REDIS_HOSTNAME: immich-redis
+      IMMICH_MACHINE_LEARNING_URL: http://immich-machine-learning:3003
+      MACHINE_LEARNING_CACHE_FOLDER: /cache
+    volumes:
+      - ${SCRATCH_PATH:-./scratch}/immich/cache:/cache
+    networks:
+      - backend
+
+  immich-redis:
+    image: redis:${REDIS_IMAGE_TAG:-7-alpine}
+    container_name: pgc-immich-redis
+    restart: unless-stopped
+    logging: *default-logging
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  immich-db:
+    image: tensorchord/pgvecto-rs:pg16-v0.2.0
+    container_name: pgc-immich-db
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_PASSWORD: ${IMMICH_DB_PASSWORD:?set IMMICH_DB_PASSWORD in .env}
+      POSTGRES_USER: ${IMMICH_DB_USER:-immich}
+      POSTGRES_DB: ${IMMICH_DB_NAME:-immich}
+    volumes:
+      - ./db/immich:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${IMMICH_DB_USER:-immich} -d ${IMMICH_DB_NAME:-immich}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---- PiGallery2 --------------------------------------------------------------
+  pigallery2:
+    image: bpatrik/pigallery2:${PIGALLERY2_IMAGE_TAG:-latest}
+    container_name: pgc-pigallery2
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      mergerfs:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+    volumes:
+      - ${MERGERFS_EXPORT_DIR:-${MOUNTS_ROOT:-./mounts}/merged}:/app/data/images:ro,rslave
+      - ${SCRATCH_PATH:-./scratch}/pigallery2/config:/app/data/config
+      - ${SCRATCH_PATH:-./scratch}/pigallery2/db:/app/data/db
+      - ${SCRATCH_PATH:-./scratch}/pigallery2/tmp:/app/data/tmp
+    networks: *proxy-networks
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.pigallery.rule=Host(`pigallery.${BASE_DOMAIN:-photos.example.com}`)
+      - traefik.http.routers.pigallery.entrypoints=websecure
+      - traefik.http.routers.pigallery.tls.certresolver=letsencrypt
+      - traefik.http.routers.pigallery.middlewares=authentik-forwardauth@file,secure-headers@file
+      - traefik.http.services.pigallery-svc.loadbalancer.server.port=3000
+
+volumes:
+  authentik-media:
+  authentik-templates:

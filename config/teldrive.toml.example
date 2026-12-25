@@ -1,0 +1,52 @@
+# ============================================================================
+# teldrive.toml.example — template for ./config/teldrive.toml
+#
+# Copy to `config/teldrive.toml` and fill in real values. NEVER commit it.
+# Mounted read-only into the teldrive container at /etc/teldrive/config.toml.
+# Every key here can also be provided via TELDRIVE_* env vars (the compose
+# file already injects the most important ones from .env).
+#
+# Telegram credentials: create an app at https://my.telegram.org to get
+# api-id / api-hash, generate a session string with the Teldrive CLI or any
+# MTProto session generator, and create an upload bot with @BotFather.
+# ============================================================================
+
+port = 8080
+log-level = "INFO"
+
+# --- Database (overridden by TELDRIVE_DB_URI env in compose) -----------------
+db-uri = "postgres://teldrive:CHANGE_ME_teldrive_dummy_password@teldrive-db:5432/teldrive"
+
+# --- Session / JWT ------------------------------------------------------------
+# Signing secret for the web session JWTs — set TELDRIVE_JWT_SECRET in .env.
+jwt-secret = "CHANGE_ME_teldrive_jwt_dummy_secret"
+session-expiry = "30d"
+
+# --- Telegram accounts ----------------------------------------------------------
+[[accounts]]
+name = "primary"
+app-id = 000000
+app-hash = "CHANGE_ME_telegram_api_hash_dummy"
+session = "CHANGE_ME_telegram_session_string_dummy"
+
+[[bots]]
+token = "000000000:CHANGE_ME_bot_token_dummy"
+
+# --- Storage channels ------------------------------------------------------------
+# Channel(s) used to store uploaded files. Teldrive can create one
+# automatically; prefer a private channel where the bot + account are admins.
+[channel]
+id = -1000000000000
+name = "teldrive-media"
+
+# --- WebDAV bridge (consumed by the rclone-teldrive mounter) ----------------------
+[webdav]
+enabled = true
+username = "teldrive-webdav"
+password = "CHANGE_ME_teldrive_webdav_dummy"
+
+# --- Uploads -----------------------------------------------------------------------
+[upload]
+# Keep uploads modest: Telegram chunks are ~512 MiB per file.
+threads = 8
+max-retries = 10

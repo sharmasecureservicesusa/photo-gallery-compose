@@ -1,0 +1,56 @@
+# =============================================================================
+# lint.yml — hadolint (Dockerfiles), shellcheck (scripts), yamllint (YAML)
+# ALL validation runs here in CI; nothing is ever deployed or tested live.
+# =============================================================================
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hadolint:
+    name: hadolint (Dockerfiles)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run hadolint on every Dockerfile
+        run: |
+          set -euo pipefail
+          docker run --rm -i hadolint/hadolint:2.12.0 < docker/rclone-mounter/Dockerfile
+          docker run --rm -i hadolint/hadolint:2.12.0 < docker/mergerfs-union/Dockerfile
+          docker run --rm -i hadolint/hadolint:2.12.0 < docker/lychee-sync/Dockerfile
+          docker run --rm -i hadolint/hadolint:2.12.0 < docker/authentik-blueprints/Dockerfile
+          docker run --rm -i hadolint/hadolint:2.12.0 < docker/traefik-proxy/Dockerfile
+
+  shellcheck:
+    name: shellcheck (shell scripts)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run shellcheck
+        run: |
+          set -euo pipefail
+          shellcheck --severity=style \
+            scripts/*.sh \
+            docker/*/entrypoint.sh \
+            docker/*/healthcheck.sh \
+            docker/lychee-sync/lychee-sync.sh
+
+  yamllint:
+    name: yamllint (YAML)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install yamllint
+        run: python3 -m pip install --quiet "yamllint==1.35.1"
+      - name: Run yamllint
+        run: |
+          set -euo pipefail
+          yamllint -c .yamllint.yml \
+            .github/workflows/ docker-compose.yml \
+            config/traefik/dynamic/ docker/authentik-blueprints/blueprints/

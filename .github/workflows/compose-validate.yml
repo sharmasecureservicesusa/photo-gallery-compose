@@ -1,0 +1,36 @@
+# =============================================================================
+# compose-validate.yml — Compose schema validation with dummy-safe values.
+#
+# Copies .env.example to .env (dummy secrets only) and asks the Compose CLI
+# to fully parse + validate the schema. NO containers are started, pulled,
+# built or run — `docker compose config` is pure client-side validation.
+# =============================================================================
+name: compose-validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: docker compose config (schema + interpolation)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare dummy-safe environment
+        run: cp .env.example .env
+      - name: Validate compose schema
+        run: docker compose config --quiet
+      - name: Fail if any CHANGE_ME placeholder leaked into a secret file check
+        run: |
+          set -euo pipefail
+          # .env.example must contain ONLY dummy secrets — nothing real.
+          if grep -rIl --exclude-dir=.git --exclude='*.example' --exclude='.env.example' \
+               -E 'CHANGE_ME|RCLONE_OBFUSCATED_PASSWORD_PLACEHOLDER|TELEGRAM_SESSION' . ; then
+            echo "unexpected placeholder found outside example files" >&2
+            exit 1
+          fi

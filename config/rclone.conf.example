@@ -1,0 +1,47 @@
+# ============================================================================
+# rclone.conf.example — template for ./config/rclone.conf
+#
+# Copy to `config/rclone.conf` and fill in real values. NEVER commit it.
+# The stack mounts this file read-only into every rclone mounter container.
+#
+# Passwords for rclone remotes must be the OBFUSCATED form:
+#     rclone obscure 'your-plaintext-password'
+# (rclone's own obfuscation — NOT a security boundary; keeps casual
+#  shoulder-surfing out of the file.)
+#
+# Remote names here MUST match the compose services:
+#   rclone-mega      -> [mega]
+#   rclone-s3        -> [s3]
+#   rclone-teldrive  -> [teldrive]
+# ============================================================================
+
+# --- MEGA -------------------------------------------------------------------
+[mega]
+type = mega
+user = MEGA_USERNAME_PLACEHOLDER
+pass = RCLONE_OBFUSCATED_PASSWORD_PLACEHOLDER
+# Optional: 2FA (TOTP) shared secret, rclone-obfuscated
+# pass2fa = RCLONE_OBFUSCATED_TOTP_PLACEHOLDER
+
+# --- S3 / S4-compatible object storage (MinIO, B2 S3, Wasabi, Scaleway...) --
+[s3]
+type = s3
+provider = Other
+access_key_id = S3_ACCESS_KEY_PLACEHOLDER
+secret_access_key = S3_SECRET_KEY_PLACEHOLDER
+endpoint = https://s3.example.com:9000
+region = us-east-1
+acl = private
+# Read-only usage is enforced by the mounter (--read-only); these options
+# avoid accidental server-side copies on listing-heavy workloads.
+no_check_bucket = true
+
+# --- Teldrive (WebDAV bridge) -------------------------------------------------
+# Talks to the INTERNAL Teldrive WebDAV endpoint over the `backend` network,
+# so WebDAV traffic never touches the public internet.
+[teldrive]
+type = webdav
+url = http://teldrive:8080/dav
+vendor = other
+user = teldrive-webdav
+pass = RCLONE_OBFUSCATED_WEBDAV_PASSWORD_PLACEHOLDER

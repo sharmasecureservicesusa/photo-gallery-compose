@@ -1,0 +1,53 @@
+# =============================================================================
+# traefik.yml — STATIC configuration baked into the traefik-proxy image.
+# Dynamic middlewares / TLS options live in /etc/traefik/dynamic (file
+# provider, mounted read-only from ./config/traefik/dynamic).
+# =============================================================================
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+log:
+  level: INFO
+
+api:
+  dashboard: false   # edge never exposes an admin UI
+  insecure: false
+
+ping:
+  entryPoint: traefik
+
+entryPoints:
+  web:
+    address: ":80"
+    # HTTP -> HTTPS redirect only; nothing else is served on port 80.
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+  websecure:
+    address: ":443"
+    http:
+      middlewares:
+        - secure-headers@file
+      tls:
+        certResolver: letsencrypt
+
+providers:
+  docker:
+    exposedByDefault: false
+    network: photo-gallery_proxy
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: "${ACME_EMAIL}"
+      storage: /data/acme.json
+      httpChallenge:
+        entryPoint: web

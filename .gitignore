@@ -1,0 +1,84 @@
+# ============================================================================
+# photo-gallery-compose — strict .gitignore
+# NOTHING that can hold a credential, session, token, or user data is tracked.
+# ============================================================================
+
+# --- Local environment / secrets -------------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- TLS / ACME / certificates ---------------------------------------------
+*.pem
+*.key
+*.crt
+*.csr
+*.p12
+*.pfx
+acme.json
+acme/
+
+# --- Authentik secrets & certificates --------------------------------------
+authentik/
+*.env
+config/authentik/*
+!config/authentik/.gitkeep
+
+# --- rclone configs & tokens -----------------------------------------------
+config/rclone.conf
+rclone.conf
+*.conf.bak
+
+# --- Teldrive config, session tokens & JWT keys ----------------------------
+config/teldrive.toml
+config/teldrive/
+teldrive.toml
+*.session
+*.jwt
+*.jwt.key
+
+# --- FUSE mount directories (runtime mountpoints) ---------------------------
+mounts/*
+!mounts/.gitkeep
+
+# --- Database volumes --------------------------------------------------------
+db/*
+!db/.gitkeep
+
+# --- Runtime scratch / cache / transcode folders ----------------------------
+scratch/*
+!scratch/.gitkeep
+*.cache
+transcode/
+thumbnails/
+
+# --- SQLite databases --------------------------------------------------------
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# --- Logs ---------------------------------------------------------------------
+*.log
+logs/
+
+# --- Editor / OS artifacts -----------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Node / Python tooling noise (docs/CI helpers) ------------------------------
+node_modules/
+__pycache__/
+.venv/
+
+# --- Docker local state ----------------------------------------------------------
+docker-compose.override.yml
+compose.override.yml

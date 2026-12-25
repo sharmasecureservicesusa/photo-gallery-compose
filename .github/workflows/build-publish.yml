@@ -1,0 +1,76 @@
+# =============================================================================
+# build-publish.yml — multi-arch builds + GHCR publishing of the custom
+# glue components. This is the ONLY place images are ever built or pushed.
+#
+# Publishes (public GHCR):
+#   ghcr.io/sharmasecureservicesusa/photo-gallery-compose/<component>
+#     - rclone-mounter, mergerfs-union, lychee-sync,
+#       authentik-blueprints, traefik-proxy
+#   tags: latest, <sha>, <version-tag> (on v* releases)
+# =============================================================================
+name: build-publish
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAMESPACE: sharmasecureservicesusa/photo-gallery-compose
+
+jobs:
+  build:
+    name: buildx ${{ matrix.component }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component:
+          - rclone-mounter
+          - mergerfs-union
+          - lychee-sync
+          - authentik-blueprints
+          - traefik-proxy
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.component }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+            type=semver,pattern={{version}}
+
+      - name: Build & push (linux/amd64 + linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/${{ matrix.component }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
