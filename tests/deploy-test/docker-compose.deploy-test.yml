@@ -195,8 +195,8 @@ services:
       lychee-redis:
         condition: service_healthy
     environment:
-      PUID: "0"
-      PGID: "0"
+      PUID: "33"
+      PGID: "33"
       APP_KEY: base64:9DA/cDB2OiZ0BnYxx373HBYQgfFc0CnfyuH2mvvUwxo=
       DB_CONNECTION: mysql
       DB_HOST: lychee-db
