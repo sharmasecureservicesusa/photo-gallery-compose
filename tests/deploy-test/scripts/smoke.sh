@@ -83,12 +83,10 @@ wait_until "lychee answers HTTP 200" \
     bash -c "curl -sf -o /dev/null http://localhost:8080/"
 log "OK: lychee app reachable"
 
-# --- 7. PiGallery2 HTTP ----------------------------------------------------------
-code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3001/ || true)"
-case "${code}" in
-    2*|3*) log "OK: pigallery2 reachable (HTTP ${code})" ;;
-    *)     fail "pigallery2 returned HTTP ${code}" ;;
-esac
+# --- 7. PiGallery2 HTTP (it has no healthcheck; allow a boot window) ----------
+wait_until "pigallery2 answers HTTP 2xx/3xx" \
+    bash -c "curl -s -o /dev/null -w '%{http_code}' http://localhost:3001/ | grep -qE '^2[0-9]{2}\$|^3[0-9]{2}\$'"
+log "OK: pigallery2 reachable"
 
 # --- 8. lychee-sync performed the symlink import ---------------------------------
 wait_until "lychee-sync created symlinks in scratch" \
