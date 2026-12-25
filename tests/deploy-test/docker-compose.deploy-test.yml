@@ -33,7 +33,7 @@ networks:
 services:
   # --- Test object storage (stands in for the real S3/S4 remote) -------------
   minio:
-    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    image: minio/minio:RELEASE.2024-10-29T16-01-48Z
     container_name: dt-minio
     command: server /data --console-address ":9001"
     environment:
@@ -50,7 +50,7 @@ services:
 
   # One-shot: create the bucket and seed tiny JPEGs the galleries will index.
   minio-seed:
-    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    image: minio/minio:RELEASE.2024-10-29T16-01-48Z
     container_name: dt-minio-seed
     depends_on:
       minio:
