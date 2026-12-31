@@ -26,12 +26,7 @@
 # =============================================================================
 name: deploy-test
 
-on:
-  workflow_dispatch:
-  workflow_run:
-    workflows: [build-publish]
-    types: [completed]
-
+on: workflow_dispatch
 permissions:
   contents: read
 
