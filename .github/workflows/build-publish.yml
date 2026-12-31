@@ -10,12 +10,7 @@
 # =============================================================================
 name: build-publish
 
-on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  workflow_dispatch:
-
+on: workflow_dispatch
 permissions:
   contents: read
   packages: write
