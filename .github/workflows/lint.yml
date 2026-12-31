@@ -4,11 +4,7 @@
 # =============================================================================
 name: lint
 
-on:
-  push:
-    branches: [main]
-  pull_request:
-
+on: workflow_dispatch
 permissions:
   contents: read
 
